@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Boot Bot
 // @namespace    kraken.bootbot
-// @version      1.2.4
+// @version      1.2.5
 // @description  Daily faction member viability scan for Torn: activity, Donator status, Xanax use, ranked war respect and Private Island. Notifications plus a history log for analysis.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.2.4';
+  const VERSION = '1.2.5';
   const PREFIX = 'bootbot_';
   const TAB_ID = Math.random().toString(36).slice(2);
   const API_GAP_MS = 1100;          // ~55 calls/min, leaves headroom for War Room on the same key
@@ -51,6 +51,7 @@
   const DEFAULTS = {
     apiKey: '',
     autoScan: true,
+    dockIcon: true,          // sit the 👢 icon in Torn's top bar, next to the War Room icon, when there's room
     scanHourTCT: 0,          // daily scan runs on the first page load after this TCT hour
     checkActive: true,
     inactiveHours: 24,
@@ -871,6 +872,7 @@
 
   // ───────────────────────── UI ─────────────────────────
   const CSS = `
+  #bb-icon.bb-docked{border-width:1px;box-shadow:0 0 5px rgba(192,57,43,.5)}
   #bb-icon{position:fixed;z-index:999998;width:46px;height:46px;border-radius:50%;background:#14181f;border:2px solid #c0392b;
     display:flex;align-items:center;justify-content:center;font-size:22px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.6);user-select:none;touch-action:none}
   #bb-icon .bb-badge{position:absolute;top:-6px;right:-6px;background:#c0392b;color:#fff;font:bold 11px/18px Arial;min-width:18px;height:18px;border-radius:9px;text-align:center;padding:0 4px}
@@ -943,7 +945,7 @@
     let sx, sy, ox, oy, moved = false, down = false;
     const start = (x, y) => { down = true; moved = false; sx = x; sy = y; const r = el.getBoundingClientRect(); ox = r.left; oy = r.top; };
     const move = (x, y, e) => {
-      if (!down) return;
+      if (!down || el.classList.contains('bb-docked')) return; // docked in Torn's bar: tap only
       if (Math.abs(x - sx) + Math.abs(y - sy) > 6) moved = true;
       if (!moved) return;
       e && e.preventDefault();
@@ -969,11 +971,97 @@
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     const ic = document.createElement('div'); ic.id = 'bb-icon'; ic.title = 'Boot Bot';
     ic.innerHTML = '👢<span class="bb-badge" style="display:none"></span><span class="bb-prog" style="display:none"></span>';
-    const pos = S.get('iconPos', null);
-    if (pos) { ic.style.left = pos.l; ic.style.top = pos.t; } else { ic.style.right = '12px'; ic.style.bottom = '150px'; }
+    floatIcon(ic);
     document.body.appendChild(ic);
     makeDraggable(ic, ic, 'iconPos', () => (panelOpen() ? closePanel() : openPanel()));
     refreshIcon();
+    applyDock();
+    let raf = 0;
+    window.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; applyDock(); }); }, { passive: true });
+    window.addEventListener('resize', () => applyDock());
+    setInterval(applyDock, 700);
+  }
+
+  function floatIcon(ic) {
+    const pos = S.get('iconPos', null);
+    ic.style.width = ic.style.height = ic.style.fontSize = '';
+    if (pos) { ic.style.left = pos.l; ic.style.top = pos.t; ic.style.right = ic.style.bottom = ''; }
+    else { ic.style.left = ic.style.top = ''; ic.style.right = '12px'; ic.style.bottom = '150px'; }
+  }
+
+  // ---- Docking in Torn's top bar ----
+  // Same approach as War Room: find the empty stretch right of Torn's logo and menu button, then
+  // step past anything already sitting there (the War Room icon, Torn Tools etc.), so the boot
+  // lands just to the right of War Room. Falls back to floating when there's no room.
+  function dockSpot() {
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const logos = Array.from(document.querySelectorAll('[class*="logo" i], [id*="logo" i], a[href="/index.php"], a[href="https://www.torn.com/index.php"]'))
+      .filter((el) => !el.closest('#bb-icon, #bb-panel, [id^="tws-"], [class*="tws-"]'));
+    for (const logo of logos) {
+      const r = logo.getBoundingClientRect();
+      if (r.width < 40 || r.height < 15 || r.height > 120 || r.left > vw * 0.4) continue;
+      if (r.top + window.scrollY > 400) continue;
+      let bar = logo.parentElement;
+      while (bar && bar !== document.body) {
+        const b0 = bar.getBoundingClientRect();
+        if (b0.width >= vw * 0.9 && b0.height >= r.height * 0.8 && b0.height <= Math.max(r.height * 2.2, 90)) break;
+        bar = bar.parentElement;
+      }
+      if (!bar || bar === document.body) continue;
+      const br = bar.getBoundingClientRect();
+      let leftEdge = r.right, rightEdge = br.right;
+      bar.querySelectorAll('*').forEach((el) => {
+        const er = el.getBoundingClientRect();
+        if (!er.width || !er.height || er.width > br.width * 0.5 || er.bottom <= br.top || er.top >= br.bottom) return;
+        if (er.left + er.width / 2 < br.left + br.width * 0.45) leftEdge = Math.max(leftEdge, er.right);
+        else rightEdge = Math.min(rightEdge, er.left);
+      });
+      const size = Math.round(Math.max(26, Math.min(36, br.height - 4)));
+      const top = br.top + (br.height - size) / 2;
+      let left = leftEdge + 14;
+      // War Room's docked icon goes first if it's there
+      const wr = document.querySelector('#tws-panel.tws-mini-dock');
+      if (wr) { const wrr = wr.getBoundingClientRect(); if (wrr.width && Math.abs((wrr.top + wrr.height / 2) - (top + size / 2)) < size) left = Math.max(left, wrr.right + 10); }
+      if (typeof document.elementsFromPoint === 'function') {
+        for (let tries = 0; tries < 6; tries++) {
+          let blockRight = 0;
+          [[0.1, 0.5], [0.5, 0.5], [0.9, 0.5], [0.5, 0.15], [0.5, 0.85]].forEach(([fx, fy]) => {
+            const x = left + size * fx, y = top + size * fy;
+            if (x < 0 || y < 0 || x >= vw || y >= window.innerHeight) return;
+            document.elementsFromPoint(x, y).forEach((el) => {
+              if (el === bar || el.contains(bar) || el.closest('#bb-icon, #bb-panel')) return;
+              const er = el.getBoundingClientRect();
+              if (er.width < 6 || er.width > 160 || er.height > 100) return; // backgrounds, not icons
+              blockRight = Math.max(blockRight, er.right);
+            });
+          });
+          if (!blockRight) break;
+          left = blockRight + 10;
+        }
+      }
+      if (left + size > rightEdge - 6) continue; // no room left in the bar
+      return { left, top, size };
+    }
+    return null;
+  }
+
+  let docked = false;
+  function applyDock() {
+    const ic = document.getElementById('bb-icon'); if (!ic) return;
+    const spot = cfg().dockIcon ? dockSpot() : null;
+    if (spot) {
+      ic.classList.add('bb-docked');
+      ic.style.right = ic.style.bottom = '';
+      ic.style.width = ic.style.height = spot.size + 'px';
+      ic.style.fontSize = Math.round(spot.size * 0.5) + 'px';
+      ic.style.left = Math.round(spot.left) + 'px';
+      ic.style.top = Math.round(spot.top) + 'px';
+      docked = true;
+    } else if (docked) {
+      docked = false;
+      ic.classList.remove('bb-docked');
+      floatIcon(ic);
+    }
   }
 
   function refreshIcon(pct) {
@@ -1349,6 +1437,7 @@
       <div class="bb-muted">Needs a Limited or Full key from someone with faction API access (the key you gave War Room). Stored on this device only.</div>
 
       <div class="bb-h">Daily scan</div>
+      <div class="bb-set"><label>Dock icon in Torn's top bar<small>Sits next to the War Room icon when there's room; floats (drag anywhere) otherwise</small></label>${sw('dockIcon', c.dockIcon)}</div>
       <div class="bb-set"><label>Auto-scan once a day<small>Runs on your first Torn page after the chosen hour</small></label>${sw('autoScan', c.autoScan)}</div>
       <div class="bb-set"><label>Scan after (TCT hour, 0–23)</label>${num('scanHourTCT', c.scanHourTCT, 0, 23)}</div>
       <div class="bb-set"><label>Hourly activity check<small>While Torn is open — catches more 24h+ absences for the tally (1 API call/hour)</small></label>${sw('activitySampling', c.activitySampling)}</div>
@@ -1461,7 +1550,7 @@
     else v = e.target.value.trim();
     saveCfg({ [k]: v });
     if (k === 'notifyBrowser' && v && !(typeof GM_notification === 'function') && window.Notification && Notification.permission === 'default') Notification.requestPermission();
-    setStatus(k === 'minDaysInFaction' ? 'Saved — applies straight away.' : 'Saved — applies from the next scan.'); refreshIcon();
+    setStatus(k === 'minDaysInFaction' || k === 'dockIcon' ? 'Saved — applies straight away.' : 'Saved — applies from the next scan.'); refreshIcon(); applyDock();
   }
 
   // ───────────────────────── boot ─────────────────────────
