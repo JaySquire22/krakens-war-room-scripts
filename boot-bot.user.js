@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Boot Bot
 // @namespace    kraken.bootbot
-// @version      1.2.2
+// @version      1.2.3
 // @description  Daily faction member viability scan for Torn: activity, Donator status, Xanax use, ranked war respect and Private Island. Notifications plus a history log for analysis.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.2.2';
+  const VERSION = '1.2.3';
   const PREFIX = 'bootbot_';
   const TAB_ID = Math.random().toString(36).slice(2);
   const API_GAP_MS = 1100;          // ~55 calls/min, leaves headroom for War Room on the same key
@@ -878,7 +878,7 @@
   .bb-box.on{border-color:#c0392b;background:#2a1a1a;color:#fff}
   .bb-box.red b{color:#ff8a7a}
   .bb-sec{font-weight:bold;color:#fff;margin:4px 0 8px;font-size:14px}
-  .bb-card{background:#1b212b;border-left:4px solid #27ae60;border-radius:6px;padding:8px 10px;margin-bottom:6px}
+  .bb-card{background:#1b212b;border-left:4px solid #27ae60;border-radius:6px;padding:8px 10px;margin-bottom:6px;cursor:pointer}.bb-card:active{filter:brightness(1.2)}
   .bb-card.fl{border-left-color:#c0392b;background:#221a1d}.bb-card.warn{border-left-color:#e67e22}.bb-card.ul{border-left-color:#5d6d7e}
   .bb-card .top{display:flex;gap:6px;align-items:baseline}
   .bb-card .rk{color:#8a93a3;font-weight:bold;min-width:26px}
@@ -1061,11 +1061,11 @@
       r.f.map((c) => `<span class="bb-tag">${esc(reasonText(r, c))}</span>`).join('') +
       r.pd.map((c) => `<span class="bb-tag p">${c === 'X' ? (r.xo ? 'Xanax: overdosed — whole window excluded' : 'Xanax: baseline (needs tomorrow)') : c === 'P' ? 'PI: unknown' : 'Donator: unknown'}</span>`).join('') +
       (r.ex ? '<span class="bb-tag ok">Exempt</span>' : '') + (!r.f.length && !r.pd.length && !r.ex && !r.ul ? '<span class="bb-tag ok">Meets all ' + totOf(r) + '</span>' : '');
-    return `<div class="bb-card ${cls}"><div class="top">${rank ? `<span class="rk">#${rank}</span>` : ''}<span class="nm" data-m="${r.id}">${esc(r.n)}</span>
+    return `<div class="bb-card ${cls}" data-m="${r.id}"><div class="top">${rank ? `<span class="rk">#${rank}</span>` : ''}<span class="nm" data-m="${r.id}">${esc(r.n)}</span>
       <a href="https://www.torn.com/profiles.php?XID=${r.id}" style="color:#8a93a3;font-size:11px">[${r.id}]</a>
       <span class="net">${rankBadge(r)}</span></div>
-      <div class="bb-muted">Lv ${r.lv == null ? '?' : r.lv} • ${esc(r.p || '')}</div>${tags}
-      <div class="meta">Active ${r.la ? fmtHrs(r.ih) + ' ago' : '–'}${r.it ? ' • inactive 24h+ <b>' + r.it + '×</b>' : ''} • ${r.dn == null ? 'Donator ?' : r.dn ? '✔ ' + esc(r.dt || 'Donator') : '✘ No Donator'} •${r.pi === undefined ? '' : ' ' + (r.pi == null ? 'PI ?' : r.pi ? '✔ PI' : '✘ No PI' + (r.pr ? ' (' + esc(r.pr) + ')' : '')) + ' •'}
+      <div class="bb-muted">Lv ${r.lv == null ? '?' : r.lv} • ${esc(r.p || '')} • ${r.dif == null ? '?' : fmtN(r.dif)} days in faction</div>${tags}
+      <div class="meta">${r.f.includes('A') ? '<span class="neg">Inactive ' + fmtHrs(r.ih) + '</span> • ' : ''}${r.it ? 'Inactive 24h+ <b>' + r.it + '×</b> • ' : ''}${r.dn == null ? 'Donator ?' : r.dn ? '✔ ' + esc(r.dt || 'Donator') : '✘ No Donator'} •${r.pi === undefined ? '' : ' ' + (r.pi == null ? 'PI ?' : r.pi ? '✔ PI' : '✘ No PI' + (r.pr ? ' (' + esc(r.pr) + ')' : '')) + ' •'}
       Xanax ${r.xr == null ? 'pending' : fmtN(r.xr, 1) + '/day' + (r.xd && r.xd > 1.5 ? ' (' + fmtN(r.xd, 1) + 'd avg' + (r.xo ? ', ' + r.xo + ' OD day' + (r.xo > 1 ? 's' : '') + ' excluded' : '') + ')' : (r.xo ? ' (' + r.xo + ' OD excluded)' : ''))} •
       Wars ${r.wpos == null ? (r.wi ? r.wi + ' measured' : 'none since joining') : (r.wpos + r.wneg) ? r.wpos + ' positive, ' + r.wneg + ' negative' + (r.wnull ? ', ' + r.wnull + ' null' : '') : (r.wi ? r.wi + ' null' : 'none since joining')}</div></div>`;
   }
@@ -1171,6 +1171,32 @@
     return h + '</table>';
   }
 
+  function statusSection(id, now, snap, eps) {
+    let ov = '';
+    if (snap && !now.ul) {
+      const main = Object.keys(snap.m).filter((k) => !snap.m[k].ul).map((k) => Object.assign({ id: k }, snap.m[k]));
+      computeOverall(main);
+      const me = main.find((x) => x.id === String(id));
+      if (me) {
+        const pos = main.slice().sort((a, b) => a._ov - b._ov || a._wr - b._wr || a._xr - b._xr).findIndex((x) => x.id === String(id)) + 1;
+        ov = `<div><b>#${pos} / ${main.length}</b>Overall (War #${me._wr} + Xan #${me._xr})</div>`;
+      }
+    }
+    const xan = now.xr == null ? 'pending' : fmtN(now.xr, 1) + '/day';
+    const xanSub = now.xr == null ? 'Xanax' : 'Xanax (' + (now.xd ? fmtN(now.xd, 0) + 'd avg' : '') + (now.xo ? ', ' + now.xo + ' OD day' + (now.xo > 1 ? 's' : '') + ' out' : '') + ')';
+    return `<div class="bb-h">Current status${snap ? ' — scan ' + tctDay(snap.ts) : ''}</div><div class="bb-kv">
+      ${ov}
+      <div><b>${now.dif == null ? '?' : fmtN(now.dif)}</b>Days in faction</div>
+      <div><b class="${now.f.includes('A') ? 'neg' : ''}">${now.la ? fmtHrs(now.ih) + ' ago' : '–'}</b>Last active</div>
+      <div><b class="${eps.length ? 'neg' : ''}">${eps.length}×</b>Inactive 24h+</div>
+      <div><b class="${now.dn === 0 ? 'neg' : now.dn ? 'pos' : ''}">${now.dn == null ? '?' : now.dn ? '✔' : '✘'}</b>${now.dn ? esc(now.dt || 'Donator') : 'Donator'}</div>
+      <div><b class="${now.pi === 0 ? 'neg' : now.pi ? 'pos' : ''}">${now.pi == null ? '?' : now.pi ? '✔' : '✘'}</b>${now.pr ? esc(now.pr) : 'Private Island'}</div>
+      <div><b class="${now.f.includes('X') ? 'neg' : now.xr != null ? 'pos' : ''}">${xan}</b>${xanSub}</div>
+      <div><b>${now.x == null ? '?' : fmtN(now.x)}</b>Xanax taken (all time)</div>
+      <div><b>${now.od == null ? '?' : fmtN(now.od)}</b>Overdoses (all time)</div>
+    </div>`;
+  }
+
   function showMember(id) {
     const log = getLog();
     const rows = log.filter((s) => s.m[id]).map((s) => Object.assign({ ts: s.ts }, normSnap(s).m[id])).reverse();
@@ -1211,6 +1237,7 @@
       <div class="bb-muted">Level ${now.lv == null ? '?' : now.lv} • ${esc(now.p || '')} • ${now.dif == null ? '?' : now.dif} days in faction${now.ul ? ' • under level limit (not judged)' : ''}</div>
       <div style="margin:6px 0">${now.fl ? `<span class="bb-tag fl">FLAGGED — meets ${now.met}/${totOf(now)}</span>` : now.ul ? '' : `<span class="bb-tag ok">Meets ${now.met}/${totOf(now)}</span>`}${now.f.map((c) => `<span class="bb-tag">${esc(reasonText(now, c))}</span>`).join('')}</div>
 
+      ${statusSection(id, now, snap, eps)}
       <div class="bb-h">Ranked war performance</div>
       <div class="bb-kv"><div><b class="${pn && ps / pn > 0.5 ? 'pos' : pn && ps / pn < 0.5 ? 'neg' : ''}">${pn ? midPct(ps / pn) : '–'}</b>Avg war % (${pn} wars)</div><div><b>${now.wj == null ? wars.length : now.wj}</b>Wars since joining</div><div><b><span class="pos">${np}▲</span> <span class="neg">${nn}▼</span></b>${nz} null</div><div><b>${th}</b>War hits</div>
         <div><b class="pos">+${fmtN(tg, 1)}</b>Respect gained</div><div><b class="neg">−${fmtN(tl, 1)}</b>Respect lost</div><div><b class="${tnet > 0 ? 'pos' : tnet < 0 ? 'neg' : ''}">${tnet > 0 ? '+' : ''}${fmtN(tnet, 1)}</b>Net</div></div>`;
@@ -1334,6 +1361,7 @@
     if (t.dataset.r) { rankBy = t.dataset.r; S.set('rankBy2', rankBy); return render(); }
     if (t.dataset.p != null && t.classList.contains('bb-chip')) { period = Number(t.dataset.p); return render(); }
     if (t.dataset.s) { if (sortKey === t.dataset.s) sortDir *= -1; else { sortKey = t.dataset.s; sortDir = t.dataset.s === 'name' ? 1 : -1; } return render(); }
+    if (t.closest('a')) return; // profile / faction links open normally
     const tm = t.closest('[data-m]');
     if (tm && tm.dataset.m) return showMember(tm.dataset.m);
     const tv = t.closest('tr[data-v]');
