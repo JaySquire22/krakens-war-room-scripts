@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Boot Bot
 // @namespace    kraken.bootbot
-// @version      1.2.5
+// @version      1.2.6
 // @description  Daily faction member viability scan for Torn: activity, Donator status, Xanax use, ranked war respect and Private Island. Notifications plus a history log for analysis.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.2.5';
+  const VERSION = '1.2.6';
   const PREFIX = 'bootbot_';
   const TAB_ID = Math.random().toString(36).slice(2);
   const API_GAP_MS = 1100;          // ~55 calls/min, leaves headroom for War Room on the same key
@@ -873,11 +873,11 @@
   // ───────────────────────── UI ─────────────────────────
   const CSS = `
   #bb-icon.bb-docked{border-width:1px;box-shadow:0 0 5px rgba(192,57,43,.5)}
-  #bb-icon{position:fixed;z-index:999998;width:46px;height:46px;border-radius:50%;background:#14181f;border:2px solid #c0392b;
+  #bb-icon{position:fixed;z-index:2147483646;width:46px;height:46px;border-radius:50%;background:#14181f;border:2px solid #c0392b;
     display:flex;align-items:center;justify-content:center;font-size:22px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.6);user-select:none;touch-action:none}
   #bb-icon .bb-badge{position:absolute;top:-6px;right:-6px;background:#c0392b;color:#fff;font:bold 11px/18px Arial;min-width:18px;height:18px;border-radius:9px;text-align:center;padding:0 4px}
   #bb-icon .bb-prog{position:absolute;bottom:-14px;left:50%;transform:translateX(-50%);font:bold 10px Arial;color:#e8e8e8;background:#14181f;padding:0 3px;border-radius:3px}
-  #bb-panel{position:fixed;z-index:999999;left:50%;top:50%;transform:translate(-50%,-50%);width:min(560px,96vw);height:min(86vh,760px);
+  #bb-panel{position:fixed;z-index:2147483647;left:50%;top:50%;transform:translate(-50%,-50%);width:min(560px,96vw);height:min(86vh,760px);
     background:#14181f;color:#e6e6e6;border:1px solid #2c3340;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.7);display:flex;flex-direction:column;font:13px Arial,sans-serif}
   #bb-panel *{box-sizing:border-box}
   #bb-head{display:flex;align-items:center;gap:8px;padding:10px 12px;background:#0d1015;border-bottom:1px solid #2c3340;border-radius:10px 10px 0 0;cursor:move}
@@ -926,7 +926,7 @@
   #bb-modal>div{background:#14181f;border:1px solid #39424f;border-radius:8px;width:96%;max-height:92%;overflow:auto;padding:12px}
   .bb-kv{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:6px 0 10px}
   .bb-kv div{background:#1b212b;border-radius:6px;padding:6px;text-align:center;font-size:11px;color:#9aa4b4}.bb-kv b{display:block;font-size:15px;color:#fff}
-  .bb-toast{position:fixed;z-index:1000000;left:50%;bottom:70px;transform:translateX(-50%);background:#0d1015;color:#fff;border:1px solid #c0392b;
+  .bb-toast{position:fixed;z-index:2147483647;left:50%;bottom:70px;transform:translateX(-50%);background:#0d1015;color:#fff;border:1px solid #c0392b;
     padding:10px 14px;border-radius:8px;font:13px Arial;box-shadow:0 4px 14px rgba(0,0,0,.6);max-width:90vw}
   .bb-muted{color:#8a93a3;font-size:12px}
   `;
@@ -953,17 +953,21 @@
       el.style.left = Math.max(0, Math.min(window.innerWidth - 40, ox + x - sx)) + 'px';
       el.style.top = Math.max(0, Math.min(window.innerHeight - 40, oy + y - sy)) + 'px';
     };
-    const end = () => {
+    const end = (e) => {
       if (!down) return; down = false;
       if (moved) { if (storeKey) S.set(storeKey, { l: el.style.left, t: el.style.top }); }
-      else if (onTap) onTap();
+      else if (onTap) {
+        // stop the phone also firing a mouse click for the same tap (that was toggling it straight back)
+        if (e && e.type === 'touchend' && e.cancelable) e.preventDefault();
+        onTap();
+      }
     };
     handle.addEventListener('mousedown', (e) => { if (e.target.closest('button,input')) return; start(e.clientX, e.clientY); });
     window.addEventListener('mousemove', (e) => move(e.clientX, e.clientY, e));
     window.addEventListener('mouseup', end);
     handle.addEventListener('touchstart', (e) => { if (e.target.closest('button,input')) return; const t = e.touches[0]; start(t.clientX, t.clientY); }, { passive: true });
     handle.addEventListener('touchmove', (e) => { const t = e.touches[0]; move(t.clientX, t.clientY, e); }, { passive: false });
-    handle.addEventListener('touchend', end);
+    handle.addEventListener('touchend', end, { passive: false });
   }
 
   function buildIcon() {
@@ -973,7 +977,15 @@
     ic.innerHTML = '👢<span class="bb-badge" style="display:none"></span><span class="bb-prog" style="display:none"></span>';
     floatIcon(ic);
     document.body.appendChild(ic);
-    makeDraggable(ic, ic, 'iconPos', () => (panelOpen() ? closePanel() : openPanel()));
+    let lastToggle = 0;
+    makeDraggable(ic, ic, 'iconPos', () => {
+      if (Date.now() - lastToggle < 600) return; // one tap = one toggle, whatever events the browser sends
+      lastToggle = Date.now();
+      if (panelOpen()) closePanel(); else openPanel();
+    });
+    // keep taps on the boot away from Torn's top bar underneath
+    ['click', 'mousedown', 'touchstart', 'touchend', 'pointerdown'].forEach((ev) =>
+      ic.addEventListener(ev, (e) => e.stopPropagation()));
     refreshIcon();
     applyDock();
     let raf = 0;
