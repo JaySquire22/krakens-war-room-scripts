@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Boot Bot
 // @namespace    kraken.bootbot
-// @version      1.2.3
+// @version      1.2.4
 // @description  Daily faction member viability scan for Torn: activity, Donator status, Xanax use, ranked war respect and Private Island. Notifications plus a history log for analysis.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.2.3';
+  const VERSION = '1.2.4';
   const PREFIX = 'bootbot_';
   const TAB_ID = Math.random().toString(36).slice(2);
   const API_GAP_MS = 1100;          // ~55 calls/min, leaves headroom for War Room on the same key
@@ -63,6 +63,7 @@
     warHistory: 10,          // most recent completed ranked wars used for cumulative war respect
     minCriteria: 3,          // flag anyone meeting fewer than this many of the 4 criteria
     minLevel: 15,            // members below this level are listed separately, not judged
+    minDaysInFaction: 0,     // members in the faction fewer days than this are listed separately (0 = off)
     activitySampling: true,
     termedWars: [],          // ranked war IDs marked as termed — left out of every war figure  // hourly activity check while Torn is open (catches more 24h+ absences)
     exemptIds: '',
@@ -669,13 +670,13 @@
         f, pd: pend, met, fl, ul, ex,
       };
     }
-    return applyWars({
+    return markNew(applyWars({
       v: 2, ts, day: tctDay(ts), manual: !!st.manual, fid: st.factionId, fname: st.factionName,
       count: st.members.length, judged, flagged,
       wars: wars.map((w) => ({ id: w.war.id, end: w.war.end, enemy: w.war.enemyName })),
       rules: { ih: c.inactiveHours, mx: c.minXanaxPerDay, xw: c.xanaxWindowDays, need, minLv, cA: c.checkActive, cD: c.checkDonator, cX: c.checkXanax, cW: c.checkWars, cP: c.checkPI },
       m,
-    });
+    }));
   }
 
   // ───────────────────────── termed wars ─────────────────────────
@@ -713,11 +714,29 @@
       if (rules.cW !== false && wi > 0 && !(wg > wl)) f.push('W');
       r.f = CRIT.filter((c) => f.includes(c));
       r.met = totOf(r) - r.f.length;
-      r.fl = !r.ul && !r.ex && r.met < need ? 1 : 0;
+      r.fl = r.fl0 = !r.ul && !r.ex && r.met < need ? 1 : 0;
       if (r.fl) flagged++;
     }
     snap.flagged = flagged;
     snap.termed = wars.length - use.length;
+    return snap;
+  }
+
+  // Members newer to the faction than the Settings limit are listed separately and not judged.
+  // Applied on every view, so changing the limit needs no new scan.
+  function markNew(snap) {
+    if (!snap || !snap.m) return snap;
+    const minDays = Number(cfg().minDaysInFaction) || 0;
+    let flagged = 0, judged = 0;
+    for (const id of Object.keys(snap.m)) {
+      const r = snap.m[id];
+      if (r.fl0 === undefined) r.fl0 = r.fl;
+      r.nw = !r.ul && minDays > 0 && r.dif != null && r.dif < minDays ? 1 : 0;
+      r.fl = r.fl0 && !r.nw ? 1 : 0;
+      if (r.fl) flagged++;
+      if (!r.ul && !r.nw) judged++;
+    }
+    snap.flagged = flagged; snap.judged = judged; snap.minDays = minDays;
     return snap;
   }
 
@@ -959,7 +978,7 @@
 
   function refreshIcon(pct) {
     const ic = document.getElementById('bb-icon'); if (!ic) return;
-    const log = getLog(); const last = applyWars(normSnap(log[log.length - 1]));
+    const log = getLog(); const last = markNew(applyWars(normSnap(log[log.length - 1])));
     const b = ic.querySelector('.bb-badge'), p = ic.querySelector('.bb-prog');
     if (last && last.flagged) { b.style.display = ''; b.textContent = last.flagged; } else b.style.display = 'none';
     if (scanning) { p.style.display = ''; p.textContent = pct != null ? pct + '%' : '…'; } else p.style.display = 'none';
@@ -1003,7 +1022,7 @@
 
   function currentSnap(log) {
     const v = S.get('viewTs', null);
-    return applyWars(normSnap((v && log.find((s) => s.ts === v)) || log[log.length - 1] || null));
+    return markNew(applyWars(normSnap((v && log.find((s) => s.ts === v)) || log[log.length - 1] || null)));
   }
 
   const netOf = (r) => (r.wg || 0) - (r.wl || 0);
@@ -1056,7 +1075,7 @@
   };
 
   function card(r, rank) {
-    const cls = r.ul ? 'ul' : r.fl ? 'fl' : r.f.length ? 'warn' : '';
+    const cls = r.ul || r.nw ? 'ul' : r.fl ? 'fl' : r.f.length ? 'warn' : '';
     const tags = (r.fl ? `<span class="bb-tag fl">FLAGGED — meets ${r.met}/${totOf(r)}</span>` : '') +
       r.f.map((c) => `<span class="bb-tag">${esc(reasonText(r, c))}</span>`).join('') +
       r.pd.map((c) => `<span class="bb-tag p">${c === 'X' ? (r.xo ? 'Xanax: overdosed — whole window excluded' : 'Xanax: baseline (needs tomorrow)') : c === 'P' ? 'PI: unknown' : 'Donator: unknown'}</span>`).join('') +
@@ -1084,16 +1103,18 @@
     if (!snap) return h + '<p class="bb-muted">No scan yet. Boot Bot scans once a day automatically, or tap Scan now.</p>';
 
     const all = Object.keys(snap.m).map((id) => Object.assign({ id }, snap.m[id]));
-    const main = all.filter((r) => !r.ul);
+    const main = all.filter((r) => !r.ul && !r.nw);
     const under = all.filter((r) => r.ul).sort((a, b) => (b.lv || 0) - (a.lv || 0));
+    const fresh = all.filter((r) => r.nw).sort((a, b) => (b.dif || 0) - (a.dif || 0));
+    const minDays = snap.minDays || 0;
     const isLatest = snap.ts === (log[log.length - 1] || {}).ts;
     const minLv = (snap.rules && snap.rules.minLv) || cfg().minLevel;
     h += `<div class="bb-muted" style="margin-bottom:6px">${esc(snap.fname)} • ${fmtDT(snap.ts)}${snap.manual ? ' (manual)' : ''}${isLatest ? '' : ' • <a href="#" data-a="latest" style="color:#e67e22">viewing old scan — show latest</a>'}</div>`;
-    const box = (key, n, red) => `<div class="bb-box ${filter === key ? 'on' : ''} ${red && n ? 'red' : ''}" data-f="${key}"><b>${n}</b>${key === 'ul' ? 'Under ' + minLv : FILTERS[key].label}</div>`;
+    const box = (key, n, red) => `<div class="bb-box ${filter === key ? 'on' : ''} ${red && n ? 'red' : ''}" data-f="${key}"><b>${n}</b>${key === 'ul' ? 'Under ' + minLv : key === 'nw' ? 'Under ' + minDays + 'd' : FILTERS[key].label}</div>`;
     const cnt = (k) => main.filter(FILTERS[k].test).length;
     h += `<div class="bb-sum">${box('all', main.length)}${box('fl', cnt('fl'), 1)}${box('A', cnt('A'), 1)}${box('D', cnt('D'), 1)}
       ${box('X', cnt('X'), 1)}${box('W', cnt('W'), 1)}${box('P', cnt('P'), 1)}${box('pd', cnt('pd'))}</div>
-      <div class="bb-sum" style="grid-template-columns:repeat(4,1fr);margin-top:-4px">${box('ul', under.length)}</div>`;
+      <div class="bb-sum" style="grid-template-columns:repeat(4,1fr);margin-top:-4px">${box('ul', under.length)}${minDays ? box('nw', fresh.length) : ''}</div>`;
     h += `<div class="bb-muted" style="margin-bottom:8px">Flagged = meets fewer than ${(snap.rules && snap.rules.need) || 3} of ${snap.rules && snap.rules.cP !== undefined ? CRIT.length : 4} criteria.
       ${snap.wars && snap.wars.length ? (rankBy === 'overall' ? RANKS.overall.blurb + '. War figures cover the last ' + snap.wars.length + ' ranked war' + (snap.wars.length > 1 ? 's' : '') + '.' : 'Ranked by ' + (RANKS[rankBy] || RANKS.overall).blurb + ', over the last ' + snap.wars.length + ' ranked war' + (snap.wars.length > 1 ? 's' : '') + '. Ties go to whoever fought more wars.') : (snap.rules && snap.rules.cW ? 'No completed ranked war found yet.' : '')}${snap.termed ? ' <b>' + snap.termed + ' termed war' + (snap.termed > 1 ? 's' : '') + ' left out.</b>' : ''} Tap a name for details.</div>`;
 
@@ -1104,7 +1125,13 @@
     const wc = rankBy === 'overall' ? (r) => -(r._wr || 9999) : rankBy === 'resp' ? avgWars : warsCounted;
     const tb = rankBy === 'overall' ? (r) => -(r._xr || 9999) : netOf;
     const sorted = (list) => list.slice().sort((a, b) => rk(b) - rk(a) || wc(b) - wc(a) || tb(b) - tb(a) || a.met - b.met);
-    if (filter !== 'ul' && filter !== 'A') h += `<div class="bb-row"><span class="bb-muted">Rank by:</span>${Object.keys(RANKS).map((k) => `<span class="bb-chip ${rankBy === k ? 'on' : ''}" data-r="${k}">${RANKS[k].label}</span>`).join('')}</div>`;
+    if (filter === 'nw' && !minDays) filter = 'all';
+    if (filter !== 'ul' && filter !== 'nw' && filter !== 'A') h += `<div class="bb-row"><span class="bb-muted">Rank by:</span>${Object.keys(RANKS).map((k) => `<span class="bb-chip ${rankBy === k ? 'on' : ''}" data-r="${k}">${RANKS[k].label}</span>`).join('')}</div>`;
+    if (filter === 'nw') {
+      h += `<div class="bb-sec">In faction under ${minDays} days (${fresh.length}) — not judged</div>`;
+      h += fresh.length ? fresh.map((r) => card(r)).join('') : '<p class="bb-muted">Nobody newer than ' + minDays + ' days.</p>';
+      return h;
+    }
     if (filter === 'ul') {
       h += `<div class="bb-sec">Under level ${minLv} (${under.length}) — not judged</div>`;
       h += under.length ? under.map((r) => card(r)).join('') : '<p class="bb-muted">Nobody under level ' + minLv + '.</p>';
@@ -1115,6 +1142,10 @@
     if (filter === 'A') list = main.filter(f.test).sort((a, b) => (b.ih || 0) - (a.ih || 0));
     h += `<div class="bb-sec">${f.label === 'Overview' ? 'Most effective first' : f.label} (${list.length})</div>`;
     h += list.length ? list.map((r, i) => card(r, filter === 'all' ? i + 1 : (filter === 'A' ? 0 : i + 1))).join('') : '<p class="bb-muted">Nobody in this list.</p>';
+    if (filter === 'all' && fresh.length) {
+      h += `<div class="bb-sec" style="margin-top:16px">In faction under ${minDays} days (${fresh.length}) — not included above</div>`;
+      h += fresh.map((r) => card(r)).join('');
+    }
     if (filter === 'all' && under.length) {
       h += `<div class="bb-sec" style="margin-top:16px">Under level ${minLv} (${under.length}) — not included above</div>`;
       h += under.map((r) => card(r)).join('');
@@ -1325,6 +1356,7 @@
       <div class="bb-h">Judging</div>
       <div class="bb-set"><label>Flag if meeting fewer than (of 5)</label>${num('minCriteria', c.minCriteria, 1, 5)}</div>
       <div class="bb-set"><label>Minimum level<small>Members below this are listed separately and not judged</small></label>${num('minLevel', c.minLevel, 1, 100)}</div>
+      <div class="bb-set"><label>Minimum days in faction<small>Newer members are listed separately and not judged (0 = off). Applies straight away.</small></label>${num('minDaysInFaction', c.minDaysInFaction, 0, 3650)}</div>
 
       <div class="bb-h">Criteria</div>
       <div class="bb-set"><label>Activity<small>Fails if not active for more than X hours</small></label>${num('inactiveHours', c.inactiveHours, 1, 720)}${sw('checkActive', c.checkActive)}</div>
@@ -1429,7 +1461,7 @@
     else v = e.target.value.trim();
     saveCfg({ [k]: v });
     if (k === 'notifyBrowser' && v && !(typeof GM_notification === 'function') && window.Notification && Notification.permission === 'default') Notification.requestPermission();
-    setStatus(k === 'warHistory' ? 'Saved — applies from the next scan.' : 'Saved — applies from the next scan.');
+    setStatus(k === 'minDaysInFaction' ? 'Saved — applies straight away.' : 'Saved — applies from the next scan.'); refreshIcon();
   }
 
   // ───────────────────────── boot ─────────────────────────
