@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Boot Bot
 // @namespace    kraken.bootbot
-// @version      1.2.0
+// @version      1.2.1
 // @description  Daily faction member viability scan for Torn: activity, Donator status, Xanax use and ranked war respect. Notifications plus a history log for analysis.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.2.0';
+  const VERSION = '1.2.1';
   const PREFIX = 'bootbot_';
   const TAB_ID = Math.random().toString(36).slice(2);
   const API_GAP_MS = 1100;          // ~55 calls/min, leaves headroom for War Room on the same key
@@ -280,11 +280,14 @@
       const inner = w.war || w;
       let factions = w.factions || [];
       if (!Array.isArray(factions)) factions = Object.keys(factions).map((id) => Object.assign({ id: Number(id) }, factions[id]));
+      const win = inner.winner != null ? inner.winner : w.winner;
       return {
         id: Number(w.id || w.war_id),
         start: Number(inner.start),
         end: inner.end ? Number(inner.end) : null,
-        factions: factions.map((f) => ({ id: Number(f.id), name: f.name })),
+        winner: win != null ? Number(win) : null,
+        target: inner.target != null ? Number(inner.target) : null,
+        factions: factions.map((f) => ({ id: Number(f.id || f.faction_id), name: f.name, score: f.score != null ? Number(f.score) : null })),
       };
     }).filter((w) => w.id && w.start);
   }
@@ -301,7 +304,9 @@
       .sort((a, b) => b.end - a.end)
       .map((w) => {
         const enemy = w.factions.find((f) => f.id !== factionId) || {};
-        return { id: w.id, start: w.start, end: w.end, enemyId: enemy.id, enemyName: enemy.name || ('Faction ' + enemy.id) };
+        const us = w.factions.find((f) => f.id === factionId) || {};
+        return { id: w.id, start: w.start, end: w.end, enemyId: enemy.id, enemyName: enemy.name || ('Faction ' + enemy.id),
+          ourScore: us.score, enemyScore: enemy.score, winner: w.winner, target: w.target };
       });
   }
 
@@ -428,7 +433,8 @@
 
   async function getWarHistory(factionId, n, status) {
     const list = await fetchWarList(factionId);
-    await KV.set('warList', { fid: factionId, list: list.map((w) => ({ id: w.id, start: w.start, end: w.end, enemy: w.enemyName })) });
+    await KV.set('warList', { fid: factionId, v: 2, list: list.map((w) => ({ id: w.id, start: w.start, end: w.end, enemy: w.enemyName, enemyId: w.enemyId,
+      us: w.ourScore, them: w.enemyScore, winner: w.winner, target: w.target })) });
     const use = list.slice(0, n);
     const cache = Object.assign({}, KV.get('warCache', {}));
     for (let i = 0; i < use.length; i++) {
@@ -871,7 +877,7 @@
   .bb-tbl th{color:#8a93a3;cursor:pointer;position:sticky;top:-10px;background:#14181f}.bb-tbl td.n{text-align:right}
   .bb-tbl tr.click{cursor:pointer}.bb-tbl tr.click:hover{background:#1b212b}
   .bb-set{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #222833;gap:10px}
-  .bb-set label{flex:1}.bb-set small{display:block;color:#8a93a3}
+  .bb-set label{flex:1}.bb-set label.bb-sw{flex:0 0 44px}.bb-set small{display:block;color:#8a93a3}
   .bb-set input[type=text],.bb-set input[type=number],.bb-set input[type=password]{background:#0d1015;color:#e6e6e6;border:1px solid #39424f;border-radius:5px;padding:6px;width:140px}
   .bb-set input.wide{width:100%}
   .bb-sw{position:relative;width:44px;height:24px;flex:0 0 44px;cursor:pointer}
@@ -1168,7 +1174,7 @@
     const warRows = wars.map((w) => {
       const x = w.per[id] || { g: 0, l: 0, h: 0, d: 0 };
       if (termed.has(String(w.war.id))) {
-        return `<tr style="opacity:.55"><td>${tctDay(w.war.end)}</td><td>${esc(w.war.enemyName)}</td><td class="n">${x.h}</td><td class="n">${fmtN(x.g, 1)}</td><td class="n">${fmtN(x.l, 1)}</td>
+        return `<tr style="opacity:.55"><td>${tctDay(w.war.end)}</td><td>${w.war.enemyId ? `<a href="https://www.torn.com/factions.php?step=profile&ID=${w.war.enemyId}" style="color:#c9a8ff">${esc(w.war.enemyName)}</a>` : esc(w.war.enemyName)}</td><td class="n">${x.h}</td><td class="n">${fmtN(x.g, 1)}</td><td class="n">${fmtN(x.l, 1)}</td>
           <td class="n bb-muted" colspan="2">Termed</td></tr>`;
       }
       tg += x.g; tl += x.l; th += x.h;
@@ -1176,7 +1182,7 @@
       if (n > 0) np++; else if (n < 0) nn++; else nz++;
       const wp = x.g + x.l > 0 ? x.g / (x.g + x.l) : null;
       if (wp != null) { ps += wp; pn++; }
-      return `<tr><td>${tctDay(w.war.end)}</td><td>${esc(w.war.enemyName)}</td><td class="n">${x.h}</td><td class="n">${fmtN(x.g, 1)}</td><td class="n">${fmtN(x.l, 1)}</td>
+      return `<tr><td>${tctDay(w.war.end)}</td><td>${w.war.enemyId ? `<a href="https://www.torn.com/factions.php?step=profile&ID=${w.war.enemyId}" style="color:#c9a8ff">${esc(w.war.enemyName)}</a>` : esc(w.war.enemyName)}</td><td class="n">${x.h}</td><td class="n">${fmtN(x.g, 1)}</td><td class="n">${fmtN(x.l, 1)}</td>
         <td class="n ${wp == null ? 'bb-muted' : wp > 0.5 ? 'pos' : wp < 0.5 ? 'neg' : ''}">${wp == null ? 'Null' : midPct(wp)}</td>
         <td class="n ${n > 0 ? 'pos' : n < 0 ? 'neg' : 'bb-muted'}">${n === 0 ? 'Null' : (n > 0 ? '+' : '') + fmtN(n, 1)}</td></tr>`;
     }).join('');
@@ -1210,14 +1216,51 @@
   const sw = (k, on) => `<label class="bb-sw"><input type="checkbox" data-k="${k}" ${on ? 'checked' : ''}><span></span></label>`;
   const num = (k, v, min, max, step) => `<input type="number" data-k="${k}" value="${v}" min="${min}" max="${max}" step="${step || 1}" style="width:80px">`;
 
+  let showWars = false, warMetaLoading = false;
+  const fmtDur = (sec) => { const h = Math.round(sec / 3600); return h < 48 ? h + 'h' : Math.floor(h / 24) + 'd ' + (h % 24) + 'h'; };
+
+  // Scans before v1.2.1 didn't keep scores/winner — fetch the war list once (1 API call) when needed
+  async function ensureWarMeta() {
+    const wl = KV.get('warList', null);
+    if ((wl && wl.v === 2) || warMetaLoading || !cfg().apiKey) return;
+    const fid = (S.get('faction', {}) || {}).id; if (!fid) return;
+    warMetaLoading = true;
+    try {
+      const list = await fetchWarList(Number(fid));
+      await KV.set('warList', { fid: Number(fid), v: 2, list: list.map((w) => ({ id: w.id, start: w.start, end: w.end, enemy: w.enemyName, enemyId: w.enemyId,
+        us: w.ourScore, them: w.enemyScore, winner: w.winner, target: w.target })) });
+    } catch (e) { setStatus('Couldn\'t load war details: ' + e.message); }
+    warMetaLoading = false;
+    if (panelOpen() && tab === 'settings') render();
+  }
+
   function termedList() {
-    const fid = (S.get('faction', {}) || {}).id;
+    const fid = Number((S.get('faction', {}) || {}).id);
     const cache = KV.get('warCache', {});
     const wars = Object.keys(cache).filter((k) => k.startsWith(fid + ':')).map((k) => cache[k].war).sort((a, b) => b.end - a.end).slice(0, 25);
-    if (!wars.length) return '<div class="bb-muted">No ranked wars loaded yet — run a scan first.</div>';
     const t = termedSet();
-    return wars.map((w) => `<div class="bb-set"><label>vs ${esc(w.enemyName)}<small>Ended ${tctDay(w.end)}${t.has(String(w.id)) ? ' • termed' : ''}</small></label>
-      <label class="bb-sw"><input type="checkbox" data-tw="${w.id}" ${t.has(String(w.id)) ? 'checked' : ''}><span></span></label></div>`).join('');
+    const nT = wars.filter((w) => t.has(String(w.id))).length;
+    let h = `<button class="bb-btn" data-a="toggleWars" style="width:100%;text-align:left">${showWars ? '▾' : '▸'} Historical Wars (${wars.length}${nT ? ', ' + nT + ' termed' : ''})</button>`;
+    if (!showWars) return h;
+    if (!wars.length) return h + '<div class="bb-muted" style="margin-top:6px">No ranked wars loaded yet — run a scan first.</div>';
+    h += '<div class="bb-muted" style="margin:6px 0 2px">Switch on any war that was termed — it\'s left out of every war figure, ranking and flag straight away (no new scan needed).</div>';
+    const meta = {};
+    ((KV.get('warList', { list: [] }) || {}).list || []).forEach((m) => { meta[m.id] = m; });
+    if (warMetaLoading) h += '<div class="bb-muted">Loading scores…</div>';
+    for (const w of wars) {
+      const m = meta[w.id] || {};
+      const eid = m.enemyId || w.enemyId;
+      const won = m.winner != null ? m.winner === fid : null;
+      const res = won == null ? '' : won ? '<b class="pos">Won</b>' : '<b class="neg">Lost</b>';
+      const score = m.us != null && m.them != null ? `${fmtN(m.us)} – ${fmtN(m.them)}` : '';
+      const isT = t.has(String(w.id));
+      h += `<div class="bb-set"${isT ? ' style="opacity:.7"' : ''}><label>vs ${eid ? `<a href="https://www.torn.com/factions.php?step=profile&ID=${eid}" style="color:#c9a8ff">${esc(w.enemyName)}</a>` : esc(w.enemyName)}
+        ${res ? ' — ' + res : ''}
+        <small>${score ? 'Score ' + score + (m.target ? ' (target ' + fmtN(m.target) + ')' : '') + '<br>' : ''}${tctDay(w.start)} → ${tctDay(w.end)} • lasted ${fmtDur(w.end - w.start)}
+        • <a href="https://www.torn.com/war.php?step=rankreport&rankID=${w.id}" style="color:#c9a8ff">war report</a><span class="bb-tl">${isT ? ' • termed' : ''}</span></small></label>
+        <label class="bb-sw"><input type="checkbox" data-tw="${w.id}" ${isT ? 'checked' : ''}><span></span></label></div>`;
+    }
+    return h;
   }
 
   function renderSettings() {
@@ -1247,8 +1290,7 @@
       <div class="bb-set" style="display:block"><label>Exempt member IDs<small>Comma separated — shown but never flagged</small></label>
         <input type="text" class="wide" data-k="exemptIds" value="${esc(c.exemptIds)}" placeholder="e.g. 3616083, 1234567"></div>
 
-      <div class="bb-h">Termed wars</div>
-      <div class="bb-muted" style="margin-bottom:4px">Switch on any war that was termed — it's left out of every war figure, ranking and flag straight away (no new scan needed).</div>
+      <div class="bb-h">Ranked wars &amp; termed wars</div>
       ${termedList()}
 
       <div class="bb-h">Notifications</div>
@@ -1281,6 +1323,7 @@
     if (!a) return;
     e.preventDefault();
     if (a === 'close') return closePanel();
+    if (a === 'toggleWars') { showWars = !showWars; render(); if (showWars) ensureWarMeta(); return; }
     if (a === 'closeModal') { const m = document.getElementById('bb-modal'); return m && m.remove(); }
     if (a === 'latest') { S.del('viewTs'); return render(); }
     if (a === 'scan') { S.del('viewTs'); S.del('scanBackoff'); render(); await runScan(true); return render(); }
@@ -1326,8 +1369,10 @@
       saveCfg({ termedWars: [...t] });
       setStatus(e.target.checked ? 'War marked as termed — left out of all war figures.' : 'War counted again.');
       refreshIcon();
-      const lab = e.target.closest('.bb-set').querySelector('small');
-      if (lab) lab.textContent = lab.textContent.replace(' • termed', '') + (e.target.checked ? ' • termed' : '');
+      const row = e.target.closest('.bb-set');
+      const tl = row && row.querySelector('.bb-tl');
+      if (tl) tl.textContent = e.target.checked ? ' • termed' : '';
+      if (row) row.style.opacity = e.target.checked ? '.7' : '';
       return;
     }
     const k = e.target.dataset.k; if (!k) return;
