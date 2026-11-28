@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Boot Bot
 // @namespace    kraken.bootbot
-// @version      1.2.1
-// @description  Daily faction member viability scan for Torn: activity, Donator status, Xanax use and ranked war respect. Notifications plus a history log for analysis.
+// @version      1.2.2
+// @description  Daily faction member viability scan for Torn: activity, Donator status, Xanax use, ranked war respect and Private Island. Notifications plus a history log for analysis.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
 // @grant        GM_notification
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.2.1';
+  const VERSION = '1.2.2';
   const PREFIX = 'bootbot_';
   const TAB_ID = Math.random().toString(36).slice(2);
   const API_GAP_MS = 1100;          // ~55 calls/min, leaves headroom for War Room on the same key
@@ -55,6 +55,7 @@
     checkActive: true,
     inactiveHours: 24,
     checkDonator: true,
+    checkPI: true,           // lives in a Private Island
     checkXanax: true,
     minXanaxPerDay: 2,
     xanaxWindowDays: 1,      // 1 = last day; higher = average over N days
@@ -237,21 +238,31 @@
     return null;
   }
 
+  // property the member lives in — v1 profile.property is a name, v2 is {id, name}
+  function parseProperty(j) {
+    if (!j) return null;
+    const v = findDeep(j, (k, val) => (k === 'property' ? val : undefined));
+    if (typeof v === 'string') return v;
+    if (v && typeof v === 'object' && typeof v.name === 'string') return v.name;
+    return null;
+  }
+
   async function fetchMemberDetail(id) {
-    let xan = null, don = null, od = null;
+    let xan = null, don = null, od = null, prop = null;
     try {
       const j = await api('user/' + id + '?selections=profile,personalstats');
       xan = parseXan(j.personalstats || j);
       od = parseOD(j.personalstats || j);
       don = parseDonator(j);
+      prop = parseProperty(j);
     } catch (e) { if (e.code === 2) throw e; }
-    if (don == null) {
-      try { don = parseDonator(await api('v2/user/' + id + '/profile')); } catch (e) { /* leave null */ }
+    if (don == null || prop == null) {
+      try { const j = await api('v2/user/' + id + '/profile'); if (don == null) don = parseDonator(j); if (prop == null) prop = parseProperty(j); } catch (e) { /* leave null */ }
     }
     if (xan == null) {
       try { const j = await api('v2/user/' + id + '/personalstats?stat=xantaken,overdosed'); xan = parseXan(j); if (od == null) od = parseOD(j); } catch (e) { /* leave null */ }
     }
-    return { xan, don, od };
+    return { xan, don, od, prop };
   }
 
   // History lookups can fail for one member (e.g. no stats that far back) without meaning
@@ -574,7 +585,7 @@
               : { rate: null, days: base.days, eff: 0, ods, src: base.src, odBlock: 1 };
           }
         }
-        st.details[m.id] = { xan: d.xan, don: d.don, od: d.od, rate };
+        st.details[m.id] = { xan: d.xan, don: d.don, od: d.od, prop: d.prop, rate };
         await KV.set('scanState', st);
         done++;
         refreshIcon(Math.round((done / st.members.length) * 100));
@@ -602,7 +613,8 @@
     }
   }
 
-  const CRIT = ['A', 'D', 'X', 'W'];
+  const CRIT = ['A', 'D', 'X', 'W', 'P'];
+  const totOf = (r) => r.tot || 4; // scans before v1.2.2 had 4 criteria
   function buildSnapshot(st, ts) {
     const c = cfg();
     const exempt = exemptSet();
@@ -610,7 +622,7 @@
     const wars = (st.warIds || []).map((id) => cache[st.factionId + ':' + id]).filter(Boolean);
     const allWars = (KV.get('warList', { list: [] }).list) || [];
     const minLv = Number(c.minLevel) || 0;
-    const need = Math.min(4, Math.max(1, Number(c.minCriteria) || 3));
+    const need = Math.min(CRIT.length, Math.max(1, Number(c.minCriteria) || 3));
     const m = {};
     let flagged = 0, judged = 0;
     for (const mem of st.members) {
@@ -632,6 +644,8 @@
       const pend = [];
       if (c.checkActive && inactiveH != null && inactiveH > Number(c.inactiveHours)) f.push('A');
       if (c.checkDonator) { if (d.don == null) pend.push('D'); else if (!d.don.is) f.push('D'); }
+      const isPI = d.prop == null ? null : /private island/i.test(d.prop) ? 1 : 0;
+      if (c.checkPI) { if (isPI == null) pend.push('P'); else if (!isPI) f.push('P'); }
       if (c.checkXanax) {
         if (!d.rate || d.rate.rate == null) pend.push('X');
         else if (d.rate.rate + 1e-9 < Number(c.minXanaxPerDay)) f.push('X');
@@ -647,6 +661,7 @@
         n: mem.name, lv: mem.level, p: mem.position, dif: mem.daysInFaction,
         la: mem.lastAction, ih: inactiveH == null ? null : Math.round(inactiveH * 10) / 10,
         dn: d.don ? (d.don.is ? 1 : 0) : null, dt: d.don ? d.don.type : '',
+        pi: isPI, pr: d.prop || '', tot: CRIT.length,
         x: d.xan, od: d.od == null ? null : d.od, xo: d.rate ? d.rate.ods || 0 : 0,
         xr: d.rate && d.rate.rate != null ? Math.round(d.rate.rate * 100) / 100 : null, xd: d.rate ? Math.round(d.rate.days * 10) / 10 : null, xs: d.rate ? d.rate.src : '',
         wg: Math.round(wg * 100) / 100, wl: Math.round(wl * 100) / 100, wh, wd, wi, wp, wj, wpos, wneg, wnull, wav: pctN ? Math.round((pctSum / pctN) * 10000) / 10000 : null, wavn: pctN,
@@ -658,7 +673,7 @@
       v: 2, ts, day: tctDay(ts), manual: !!st.manual, fid: st.factionId, fname: st.factionName,
       count: st.members.length, judged, flagged,
       wars: wars.map((w) => ({ id: w.war.id, end: w.war.end, enemy: w.war.enemyName })),
-      rules: { ih: c.inactiveHours, mx: c.minXanaxPerDay, xw: c.xanaxWindowDays, need, minLv, cA: c.checkActive, cD: c.checkDonator, cX: c.checkXanax, cW: c.checkWars },
+      rules: { ih: c.inactiveHours, mx: c.minXanaxPerDay, xw: c.xanaxWindowDays, need, minLv, cA: c.checkActive, cD: c.checkDonator, cX: c.checkXanax, cW: c.checkWars, cP: c.checkPI },
       m,
     });
   }
@@ -697,7 +712,7 @@
       const f = r.f.filter((c) => c !== 'W');
       if (rules.cW !== false && wi > 0 && !(wg > wl)) f.push('W');
       r.f = CRIT.filter((c) => f.includes(c));
-      r.met = CRIT.length - r.f.length;
+      r.met = totOf(r) - r.f.length;
       r.fl = !r.ul && !r.ex && r.met < need ? 1 : 0;
       if (r.fl) flagged++;
     }
@@ -711,7 +726,7 @@
     if (!s || s.v === 2) return s;
     for (const id of Object.keys(s.m)) {
       const r = s.m[id];
-      if (r.met == null) r.met = CRIT.length - r.f.length;
+      if (r.met == null) r.met = totOf(r) - r.f.length;
       if (r.fl == null) r.fl = r.f.length >= 2 ? 1 : 0;
       if (r.ul == null) r.ul = r.lv != null && r.lv < (Number(cfg().minLevel) || 0) ? 1 : 0;
     }
@@ -722,11 +737,12 @@
   }
 
   // ───────────────────────── notifications ─────────────────────────
-  const REASON = { A: 'Inactive', D: 'No Donator', X: 'Low Xanax', W: 'War respect' };
+  const REASON = { A: 'Inactive', D: 'No Donator', X: 'Low Xanax', W: 'War respect', P: 'No PI' };
   function reasonText(r, code) {
     if (code === 'A') return 'Inactive ' + fmtHrs(r.ih);
     if (code === 'D') return 'No Donator/Sub';
     if (code === 'X') return 'Xanax ' + fmtN(r.xr, 1) + '/day';
+    if (code === 'P') return 'No PI' + (r.pr ? ' (' + r.pr + ')' : '');
     if (code === 'W') return 'War ' + fmtN(r.wg, 1) + ' gained / ' + fmtN(r.wl, 1) + ' lost';
     return code;
   }
@@ -749,7 +765,7 @@
         const lines = ids
           .map((id) => Object.assign({ id }, snap.m[id]))
           .sort((a, b) => a.met - b.met)
-          .map((r) => '• **' + r.n + '** [' + r.id + '] — meets ' + r.met + '/4 — ' + r.f.map((code) => reasonText(r, code)).join(', '));
+          .map((r) => '• **' + r.n + '** [' + r.id + '] — meets ' + r.met + '/' + totOf(r) + ' — ' + r.f.map((code) => reasonText(r, code)).join(', '));
         const head = '👢 **Boot Bot — ' + (snap.fname || 'Faction') + ' daily scan ' + snap.day + '**\n' + msg + '\n';
         await postDiscord(c.discordWebhook, head, lines);
       }
@@ -789,7 +805,7 @@
   function csvCell(v) { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
   function snapCSV(snaps) {
     const head = ['Scan date (TCT)', 'Member', 'ID', 'Position', 'Level', 'Under level', 'Days in faction', 'Last action (TCT)', 'Inactive hrs', 'Times inactive 24h+',
-      'Donator', 'Donator type', 'Xanax total', 'Xanax/day', 'Xanax window days', 'Overdoses in window (days excluded)',
+      'Donator', 'Donator type', 'Private Island', 'Property', 'Xanax total', 'Xanax/day', 'Xanax window days', 'Overdoses in window (days excluded)',
       'War respect gained', 'War respect lost', 'War net', 'Wars positive', 'Wars negative', 'Wars null', 'Avg war % vs break-even', 'Wars in avg', 'War hits', 'Wars measured', 'Wars fought in', 'Wars since joining',
       'Criteria met', 'Failed', 'Flagged', 'Exempt'];
     const rows = [head];
@@ -798,7 +814,7 @@
       for (const id of Object.keys(s.m)) {
         const r = s.m[id];
         rows.push([fmtDT(s.ts), r.n, id, r.p, r.lv, r.ul ? 'Yes' : '', r.dif, r.la ? fmtDT(r.la) : '', r.ih, r.it == null ? '' : r.it,
-          r.dn == null ? '?' : r.dn ? 'Yes' : 'No', r.dt, r.x, r.xr, r.xd, r.xo || 0,
+          r.dn == null ? '?' : r.dn ? 'Yes' : 'No', r.dt, r.pi == null ? '?' : r.pi ? 'Yes' : 'No', r.pr || '', r.x, r.xr, r.xd, r.xo || 0,
           r.wg, r.wl, Math.round((r.wg - r.wl) * 100) / 100, r.wpos == null ? '' : r.wpos, r.wneg == null ? '' : r.wneg, r.wnull == null ? '' : r.wnull, r.wav == null ? '' : Math.round((r.wav - 0.5) * 2000) / 10, r.wavn == null ? '' : r.wavn, r.wh, r.wi, r.wp == null ? '' : r.wp, r.wj == null ? '' : r.wj,
           r.met, r.f.map((c) => REASON[c]).join('; '), r.fl ? 'Yes' : '', r.ex ? 'Yes' : '']);
       }
@@ -1035,20 +1051,21 @@
     D: { label: 'No Donator', test: (r) => r.f.includes('D') },
     X: { label: 'Low Xanax', test: (r) => r.f.includes('X') },
     W: { label: 'War −', test: (r) => r.f.includes('W') },
+    P: { label: 'No PI', test: (r) => r.f.includes('P') },
     pd: { label: 'Pending', test: (r) => r.pd.length > 0 },
   };
 
   function card(r, rank) {
     const cls = r.ul ? 'ul' : r.fl ? 'fl' : r.f.length ? 'warn' : '';
-    const tags = (r.fl ? `<span class="bb-tag fl">FLAGGED — meets ${r.met}/4</span>` : '') +
+    const tags = (r.fl ? `<span class="bb-tag fl">FLAGGED — meets ${r.met}/${totOf(r)}</span>` : '') +
       r.f.map((c) => `<span class="bb-tag">${esc(reasonText(r, c))}</span>`).join('') +
-      r.pd.map((c) => `<span class="bb-tag p">${c === 'X' ? (r.xo ? 'Xanax: overdosed — whole window excluded' : 'Xanax: baseline (needs tomorrow)') : 'Donator: unknown'}</span>`).join('') +
-      (r.ex ? '<span class="bb-tag ok">Exempt</span>' : '') + (!r.f.length && !r.pd.length && !r.ex && !r.ul ? '<span class="bb-tag ok">Meets all 4</span>' : '');
+      r.pd.map((c) => `<span class="bb-tag p">${c === 'X' ? (r.xo ? 'Xanax: overdosed — whole window excluded' : 'Xanax: baseline (needs tomorrow)') : c === 'P' ? 'PI: unknown' : 'Donator: unknown'}</span>`).join('') +
+      (r.ex ? '<span class="bb-tag ok">Exempt</span>' : '') + (!r.f.length && !r.pd.length && !r.ex && !r.ul ? '<span class="bb-tag ok">Meets all ' + totOf(r) + '</span>' : '');
     return `<div class="bb-card ${cls}"><div class="top">${rank ? `<span class="rk">#${rank}</span>` : ''}<span class="nm" data-m="${r.id}">${esc(r.n)}</span>
       <a href="https://www.torn.com/profiles.php?XID=${r.id}" style="color:#8a93a3;font-size:11px">[${r.id}]</a>
       <span class="net">${rankBadge(r)}</span></div>
       <div class="bb-muted">Lv ${r.lv == null ? '?' : r.lv} • ${esc(r.p || '')}</div>${tags}
-      <div class="meta">Active ${r.la ? fmtHrs(r.ih) + ' ago' : '–'}${r.it ? ' • inactive 24h+ <b>' + r.it + '×</b>' : ''} • ${r.dn == null ? 'Donator ?' : r.dn ? '✔ ' + esc(r.dt || 'Donator') : '✘ No Donator'} •
+      <div class="meta">Active ${r.la ? fmtHrs(r.ih) + ' ago' : '–'}${r.it ? ' • inactive 24h+ <b>' + r.it + '×</b>' : ''} • ${r.dn == null ? 'Donator ?' : r.dn ? '✔ ' + esc(r.dt || 'Donator') : '✘ No Donator'} •${r.pi === undefined ? '' : ' ' + (r.pi == null ? 'PI ?' : r.pi ? '✔ PI' : '✘ No PI' + (r.pr ? ' (' + esc(r.pr) + ')' : '')) + ' •'}
       Xanax ${r.xr == null ? 'pending' : fmtN(r.xr, 1) + '/day' + (r.xd && r.xd > 1.5 ? ' (' + fmtN(r.xd, 1) + 'd avg' + (r.xo ? ', ' + r.xo + ' OD day' + (r.xo > 1 ? 's' : '') + ' excluded' : '') + ')' : (r.xo ? ' (' + r.xo + ' OD excluded)' : ''))} •
       Wars ${r.wpos == null ? (r.wi ? r.wi + ' measured' : 'none since joining') : (r.wpos + r.wneg) ? r.wpos + ' positive, ' + r.wneg + ' negative' + (r.wnull ? ', ' + r.wnull + ' null' : '') : (r.wi ? r.wi + ' null' : 'none since joining')}</div></div>`;
   }
@@ -1075,8 +1092,9 @@
     const box = (key, n, red) => `<div class="bb-box ${filter === key ? 'on' : ''} ${red && n ? 'red' : ''}" data-f="${key}"><b>${n}</b>${key === 'ul' ? 'Under ' + minLv : FILTERS[key].label}</div>`;
     const cnt = (k) => main.filter(FILTERS[k].test).length;
     h += `<div class="bb-sum">${box('all', main.length)}${box('fl', cnt('fl'), 1)}${box('A', cnt('A'), 1)}${box('D', cnt('D'), 1)}
-      ${box('X', cnt('X'), 1)}${box('W', cnt('W'), 1)}${box('pd', cnt('pd'))}${box('ul', under.length)}</div>`;
-    h += `<div class="bb-muted" style="margin-bottom:8px">Flagged = meets fewer than ${(snap.rules && snap.rules.need) || 3} of 4 criteria.
+      ${box('X', cnt('X'), 1)}${box('W', cnt('W'), 1)}${box('P', cnt('P'), 1)}${box('pd', cnt('pd'))}</div>
+      <div class="bb-sum" style="grid-template-columns:repeat(4,1fr);margin-top:-4px">${box('ul', under.length)}</div>`;
+    h += `<div class="bb-muted" style="margin-bottom:8px">Flagged = meets fewer than ${(snap.rules && snap.rules.need) || 3} of ${snap.rules && snap.rules.cP !== undefined ? CRIT.length : 4} criteria.
       ${snap.wars && snap.wars.length ? (rankBy === 'overall' ? RANKS.overall.blurb + '. War figures cover the last ' + snap.wars.length + ' ranked war' + (snap.wars.length > 1 ? 's' : '') + '.' : 'Ranked by ' + (RANKS[rankBy] || RANKS.overall).blurb + ', over the last ' + snap.wars.length + ' ranked war' + (snap.wars.length > 1 ? 's' : '') + '. Ties go to whoever fought more wars.') : (snap.rules && snap.rules.cW ? 'No completed ranked war found yet.' : '')}${snap.termed ? ' <b>' + snap.termed + ' termed war' + (snap.termed > 1 ? 's' : '') + ' left out.</b>' : ''} Tap a name for details.</div>`;
 
     // win % of counted (non-null) wars; ties go to whoever fought more wars, then net respect
@@ -1112,7 +1130,7 @@
     for (const s of snaps) {
       for (const id of Object.keys(s.m)) {
         const r = s.m[id];
-        const o = (stats[id] = stats[id] || { id, n: r.n, scans: 0, flagged: 0, A: 0, D: 0, X: 0, W: 0, x0: null, t0: null, x1: null, t1: null });
+        const o = (stats[id] = stats[id] || { id, n: r.n, scans: 0, flagged: 0, A: 0, D: 0, X: 0, W: 0, P: 0, x0: null, t0: null, x1: null, t1: null });
         o.n = r.n; o.scans++; if (r.fl) o.flagged++;
         r.f.forEach((c) => o[c]++);
         if (r.x != null) { if (o.x0 == null) { o.x0 = r.x; o.t0 = s.ts; } o.x1 = r.x; o.t1 = s.ts; }
@@ -1133,13 +1151,13 @@
     let h = `<div class="bb-row"><span class="bb-muted">Period:</span>${[7, 30, 90, 0].map((d) => `<span class="bb-chip ${period === d ? 'on' : ''}" data-p="${d}">${d ? d + 'd' : 'All'}</span>`).join('')}
       <button class="bb-btn" data-a="exportLog" style="margin-left:auto">Export full log</button></div>`;
     const st = memberStats(log, period).filter((o) => o.current && !o.ul);
-    const keyFn = { flag: (o) => o.pct * 1000 + o.flagged, name: (o) => o.n.toLowerCase(), it: (o) => o.it, D: (o) => o.D, X: (o) => o.X, net: (o) => o.net || 0, xpd: (o) => (o.xpd == null ? -1 : o.xpd) };
+    const keyFn = { P: (o) => o.P, flag: (o) => o.pct * 1000 + o.flagged, name: (o) => o.n.toLowerCase(), it: (o) => o.it, D: (o) => o.D, X: (o) => o.X, net: (o) => o.net || 0, xpd: (o) => (o.xpd == null ? -1 : o.xpd) };
     const kf = keyFn[sortKey] || keyFn.flag;
     st.sort((a, b) => { const x = kf(a), y = kf(b); return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
     const th = (k, label) => `<th data-s="${k}">${label}${sortKey === k ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`;
-    h += '<div class="bb-h">Current members — tap a column to sort</div><table class="bb-tbl"><tr>' + th('name', 'Member') + th('flag', 'Flagged') + th('it', 'Inact 24h+') + th('D', 'NoDon') + th('X', 'LowX') + th('net', 'War net') + th('xpd', 'Xan/day') + '</tr>';
+    h += '<div class="bb-h">Current members — tap a column to sort</div><table class="bb-tbl"><tr>' + th('name', 'Member') + th('flag', 'Flagged') + th('it', 'Inact 24h+') + th('D', 'NoDon') + th('P', 'NoPI') + th('X', 'LowX') + th('net', 'War net') + th('xpd', 'Xan/day') + '</tr>';
     for (const o of st) {
-      h += `<tr class="click" data-m="${o.id}"><td>${esc(o.n)}</td><td class="n">${o.pct}% <span class="bb-muted">(${o.flagged}/${o.scans})</span></td><td class="n">${o.it}×</td><td class="n">${o.D}</td><td class="n">${o.X}</td>
+      h += `<tr class="click" data-m="${o.id}"><td>${esc(o.n)}</td><td class="n">${o.pct}% <span class="bb-muted">(${o.flagged}/${o.scans})</span></td><td class="n">${o.it}×</td><td class="n">${o.D}</td><td class="n">${o.P}</td><td class="n">${o.X}</td>
         <td class="n ${o.net > 0 ? 'pos' : o.net < 0 ? 'neg' : ''}">${fmtN(o.net, 1)}</td><td class="n">${o.xpd == null ? '–' : fmtN(o.xpd, 1)}</td></tr>`;
     }
     h += '</table><div class="bb-muted" style="margin-top:4px">Flagged = % of scans flagged. Inact 24h+ = separate times seen inactive over 24h (all time). NoDon/LowX = scans failing that check.</div>';
@@ -1191,7 +1209,7 @@
 
     let h = `<div><div class="bb-row"><b style="flex:1;font-size:15px">${esc(r.n)} [${id}]</b><button class="bb-btn" data-a="closeModal">Close</button></div>
       <div class="bb-muted">Level ${now.lv == null ? '?' : now.lv} • ${esc(now.p || '')} • ${now.dif == null ? '?' : now.dif} days in faction${now.ul ? ' • under level limit (not judged)' : ''}</div>
-      <div style="margin:6px 0">${now.fl ? `<span class="bb-tag fl">FLAGGED — meets ${now.met}/4</span>` : now.ul ? '' : `<span class="bb-tag ok">Meets ${now.met}/4</span>`}${now.f.map((c) => `<span class="bb-tag">${esc(reasonText(now, c))}</span>`).join('')}</div>
+      <div style="margin:6px 0">${now.fl ? `<span class="bb-tag fl">FLAGGED — meets ${now.met}/${totOf(now)}</span>` : now.ul ? '' : `<span class="bb-tag ok">Meets ${now.met}/${totOf(now)}</span>`}${now.f.map((c) => `<span class="bb-tag">${esc(reasonText(now, c))}</span>`).join('')}</div>
 
       <div class="bb-h">Ranked war performance</div>
       <div class="bb-kv"><div><b class="${pn && ps / pn > 0.5 ? 'pos' : pn && ps / pn < 0.5 ? 'neg' : ''}">${pn ? midPct(ps / pn) : '–'}</b>Avg war % (${pn} wars)</div><div><b>${now.wj == null ? wars.length : now.wj}</b>Wars since joining</div><div><b><span class="pos">${np}▲</span> <span class="neg">${nn}▼</span></b>${nz} null</div><div><b>${th}</b>War hits</div>
@@ -1207,7 +1225,7 @@
     h += `<div class="bb-h">Daily scans</div><table class="bb-tbl"><tr><th>Date</th><th>Active</th><th>Don</th><th>Xan/day</th><th>Met</th><th>Failed</th></tr>`;
     for (const x of rows) {
       h += `<tr><td>${tctDay(x.ts)}</td><td>${fmtHrs(x.ih)}</td><td>${x.dn == null ? '?' : x.dn ? '✔' : '✘'}</td><td>${x.xr == null ? '–' : fmtN(x.xr, 1)}</td>
-        <td>${x.ul ? '–' : x.met + '/4'}</td><td>${x.f.length ? x.f.map((c) => REASON[c]).join(', ') : '<span style="color:#27ae60">None</span>'}</td></tr>`;
+        <td>${x.ul ? '–' : x.met + '/' + totOf(x)}</td><td>${x.f.length ? x.f.map((c) => REASON[c]).join(', ') : '<span style="color:#27ae60">None</span>'}</td></tr>`;
     }
     md.innerHTML = h + '</table></div>';
     p.appendChild(md);
@@ -1278,12 +1296,13 @@
       <div class="bb-set"><label>Hourly activity check<small>While Torn is open — catches more 24h+ absences for the tally (1 API call/hour)</small></label>${sw('activitySampling', c.activitySampling)}</div>
 
       <div class="bb-h">Judging</div>
-      <div class="bb-set"><label>Flag if meeting fewer than (of 4)</label>${num('minCriteria', c.minCriteria, 1, 4)}</div>
+      <div class="bb-set"><label>Flag if meeting fewer than (of 5)</label>${num('minCriteria', c.minCriteria, 1, 5)}</div>
       <div class="bb-set"><label>Minimum level<small>Members below this are listed separately and not judged</small></label>${num('minLevel', c.minLevel, 1, 100)}</div>
 
       <div class="bb-h">Criteria</div>
       <div class="bb-set"><label>Activity<small>Fails if not active for more than X hours</small></label>${num('inactiveHours', c.inactiveHours, 1, 720)}${sw('checkActive', c.checkActive)}</div>
       <div class="bb-set"><label>Donator status<small>Donator pack or subscription</small></label>${sw('checkDonator', c.checkDonator)}</div>
+      <div class="bb-set"><label>Private Island<small>Lives in a PI (their own or a spouse's)</small></label>${sw('checkPI', c.checkPI)}</div>
       <div class="bb-set"><label>Xanax per day (minimum)</label>${num('minXanaxPerDay', c.minXanaxPerDay, 0, 10, 0.5)}${sw('checkXanax', c.checkXanax)}</div>
       <div class="bb-set"><label>Xanax measured over (days)<small>Average per day over this many days, from Torn's own history (up to 90). Each overdose in that time removes a day from the count.</small></label>${num('xanaxWindowDays', c.xanaxWindowDays, 1, 90)}</div>
       <div class="bb-set"><label>Ranked wars: gained &gt; lost<small>Cumulative over the last N ranked wars (max 50)</small></label>${num('warHistory', c.warHistory, 1, 50)}${sw('checkWars', c.checkWars)}</div>
