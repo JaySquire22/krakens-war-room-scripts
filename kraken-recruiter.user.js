@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Recruiter
 // @namespace    kraken.recruiter
-// @version      1.0.1
+// @version      1.0.2
 // @description  Find faction recruits in Torn: filter players by level, estimated battle stats, last action, rank, Donator status, Xanax use and current faction, then message them with your own template. Keeps a log of who you've contacted.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.0.1';
+  const VERSION = '1.0.2';
   const PREFIX = 'krec_';
   const API_GAP_MS = 1300;   // ~46 Torn calls/min, leaves room for War Room / Boot Bot on the same key
   const FF_GAP_MS = 1100;
@@ -34,10 +34,73 @@
   const FAC_TTL = 12 * 3600 * 1000;
 
   // ───────────────────────── storage ─────────────────────────
+  // Torn's localStorage is shared with Torn and every other script and is often full (writes then
+  // fail silently), so everything lives in memory + this script's own IndexedDB database.
+  const IDB = {
+    db: null,
+    open() {
+      if (this.db) return Promise.resolve(true);
+      return new Promise((res) => {
+        try {
+          if (!window.indexedDB) return res(false);
+          const r = indexedDB.open('kraken-recruiter', 1);
+          r.onupgradeneeded = () => r.result.createObjectStore('kv');
+          r.onsuccess = () => { this.db = r.result; res(true); };
+          r.onerror = () => res(false);
+          r.onblocked = () => res(false);
+        } catch (e) { res(false); }
+      });
+    },
+    all() {
+      return new Promise((res) => {
+        const out = {};
+        if (!this.db) return res(out);
+        try {
+          const q = this.db.transaction('kv').objectStore('kv').openCursor();
+          q.onsuccess = () => { const c = q.result; if (c) { out[c.key] = c.value; c.continue(); } else res(out); };
+          q.onerror = () => res(out);
+        } catch (e) { res(out); }
+      });
+    },
+    op(fn) {
+      return new Promise((res) => {
+        if (!this.db) return res(false);
+        try { const tx = this.db.transaction('kv', 'readwrite'); fn(tx.objectStore('kv')); tx.oncomplete = () => res(true); tx.onerror = () => res(false); tx.onabort = () => res(false); }
+        catch (e) { res(false); }
+      });
+    },
+  };
+  const lsSet = (k, v) => { try { localStorage.setItem(PREFIX + k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+  const lsDel = (k) => { try { localStorage.removeItem(PREFIX + k); } catch (e) { /* ignore */ } };
+  const SMALL = new Set(['settings', 'pending', 'me']); // also mirrored to localStorage when there's room (backup + other tabs)
   const S = {
-    get(k, d) { try { const v = localStorage.getItem(PREFIX + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-    set(k, v) { try { localStorage.setItem(PREFIX + k, JSON.stringify(v)); return true; } catch (e) { console.warn('[Recruiter] storage write failed', k, e); return false; } },
-    del(k) { try { localStorage.removeItem(PREFIX + k); } catch (e) { /* ignore */ } },
+    mem: {}, idb: false,
+    get(k, d) { const v = this.mem[k]; return v == null ? d : v; },
+    set(k, v) {
+      this.mem[k] = v;
+      const clone = v == null ? v : JSON.parse(JSON.stringify(v));
+      IDB.op((st) => st.put(clone, k)).then((ok) => { if (!ok) lsSet(k, v); });
+      if (SMALL.has(k)) lsSet(k, v);
+      return true;
+    },
+    del(k) { delete this.mem[k]; IDB.op((st) => st.delete(k)); lsDel(k); },
+    async load() {
+      this.idb = await IDB.open();
+      const fromDb = await IDB.all();
+      // anything in localStorage (older versions, or the small mirrors) — newest wins for small keys
+      try {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const name = localStorage.key(i);
+          if (!name || !name.startsWith(PREFIX)) continue;
+          const k = name.slice(PREFIX.length);
+          let v; try { v = JSON.parse(localStorage.getItem(name)); } catch (e) { continue; }
+          if (fromDb[k] === undefined || (SMALL.has(k) && this.idb === false)) fromDb[k] = v;
+          if (k === 'pending' && v && (!fromDb.pending || (v.at || 0) > (fromDb.pending.at || 0))) fromDb.pending = v;
+          if (!SMALL.has(k) && this.idb) { await IDB.op((st) => st.put(v, k)); localStorage.removeItem(name); } // free Torn's storage
+        }
+      } catch (e) { /* ignore */ }
+      this.mem = fromDb;
+    },
   };
 
   const DEFAULT_BODY = 'Hi {name}!\n\nWe\'re recruiting at {myfaction} and you look like a great fit. We\'re active, we war, and we look after our members.\n\nFancy a chat about joining? Just reply here.\n\n{me}';
@@ -421,7 +484,7 @@
 
   // ───────────────────────── scan ─────────────────────────
   let scanning = false, stopReq = false;
-  const R = { list: S.get('results', []), meta: S.get('resultsMeta', null) };
+  const R = { list: [], meta: null };
   const saveResults = () => { S.set('results', R.list.slice(0, 300)); S.set('resultsMeta', R.meta); };
   const REJECT_LABEL = { contacted: 'already contacted', level: 'level', inactive: 'inactive', age: 'account age', rank: 'rank', faction: 'in a faction', leader: 'faction leaders', nostats: 'no stat estimate', stats: 'stats', donator: 'not Donator', xanax: 'low Xanax', tier: 'faction tier', error: 'lookup failed' };
 
@@ -942,8 +1005,10 @@
   }
 
   // ───────────────────────── start ─────────────────────────
-  function start() {
+  async function start() {
     if (!document.body) return setTimeout(start, 200);
+    await S.load();
+    R.list = S.get('results', []); R.meta = S.get('resultsMeta', null);
     buildIcon();
     composeFill();
     window.addEventListener('hashchange', composeFill);
