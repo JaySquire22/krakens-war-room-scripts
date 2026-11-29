@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Recruiter
 // @namespace    kraken.recruiter
-// @version      1.0.0
+// @version      1.0.1
 // @description  Find faction recruits in Torn: filter players by level, estimated battle stats, last action, rank, Donator status, Xanax use and current faction, then message them with your own template. Keeps a log of who you've contacted.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   const PREFIX = 'krec_';
   const API_GAP_MS = 1300;   // ~46 Torn calls/min, leaves room for War Room / Boot Bot on the same key
   const FF_GAP_MS = 1100;
@@ -598,7 +598,7 @@
   .kr-toast{position:fixed;z-index:2147483647;left:50%;bottom:70px;transform:translateX(-50%);background:#0d1015;color:#fff;border:1px solid #2e86c1;
     padding:10px 14px;border-radius:8px;font:13px Arial;box-shadow:0 4px 14px rgba(0,0,0,.6);max-width:90vw}
   .kr-chips{display:flex;gap:5px;flex-wrap:wrap;margin:4px 0}
-  .kr-chip{padding:4px 9px;border-radius:12px;background:#232a36;border:1px solid #39424f;cursor:pointer;font-size:12px}
+  .kr-chip{padding:6px 11px;border-radius:14px;background:#232a36;border:1px solid #39424f;color:#e6e6e6;cursor:pointer;font:bold 12px Arial;-webkit-appearance:none;appearance:none;touch-action:manipulation}
   .kr-chip.on{background:#2e86c1;border-color:#2e86c1;color:#fff}
   `;
 
@@ -738,6 +738,8 @@
     makeDraggable(p, p.querySelector('#kr-head'), 'panelPos');
     p.addEventListener('click', onClick);
     p.addEventListener('change', onChange);
+    // keep taps inside the panel away from Torn's own page handlers (they were swallowing some taps on phones)
+    ['click', 'mousedown', 'touchstart', 'touchend', 'pointerdown', 'pointerup'].forEach((ev) => p.addEventListener(ev, (e) => e.stopPropagation()));
     if (!cfg().apiKey) tab = 'settings';
     render();
   }
@@ -774,7 +776,7 @@
     const activeOpts = { 0: 'Any time', 1: '1 hour', 6: '6 hours', 24: '24 hours', 72: '3 days', 168: '7 days' };
     return `
       <div class="kr-h">Where to look</div>
-      <div class="kr-chips">${Object.keys(SOURCES).map((s) => `<span class="kr-chip${c.source === s ? ' on' : ''}" data-src="${s}">${SOURCES[s]}</span>`).join('')}</div>
+      <div class="kr-chips">${Object.keys(SOURCES).map((s) => `<button type="button" class="kr-chip${c.source === s ? ' on' : ''}" data-src="${s}">${SOURCES[s]}</button>`).join('')}</div>
       <div class="kr-muted">${srcHelp}</div>
       ${c.source === 'hof' ? `<div class="kr-set"><label>Hall of Fame list<small>Level works best with the level filter</small></label>${sel('hofCat', HOF_CATS, c.hofCat)}</div>` : ''}
       ${c.source === 'factions' ? `<div style="margin-top:6px"><textarea data-k="factionIds" rows="2" placeholder="Faction IDs, e.g. 12345, 67890">${esc(c.factionIds)}</textarea></div>` : ''}
@@ -791,7 +793,7 @@
       <div class="kr-set"><label>Xanax per day at least<small>Lifetime Xanax ÷ account age. 0 = off</small></label><input type="number" step="0.1" min="0" data-k="minXanPerDay" value="${esc(c.minXanPerDay)}"></div>
 
       <div class="kr-h">Current faction</div>
-      <div class="kr-chips">${[['any', 'Any'], ['none', 'Factionless only'], ['tier', 'Faction tier up to…']].map(([v, l]) => `<span class="kr-chip${c.factionMode === v ? ' on' : ''}" data-fm="${v}">${l}</span>`).join('')}</div>
+      <div class="kr-chips">${[['any', 'Any'], ['none', 'Factionless only'], ['tier', 'Faction tier up to…']].map(([v, l]) => `<button type="button" class="kr-chip${c.factionMode === v ? ' on' : ''}" data-fm="${v}">${l}</button>`).join('')}</div>
       ${c.factionMode === 'tier' ? `<div class="kr-set"><label>Highest ranked-war tier<small>Factionless players always pass</small></label>${sel('maxTier', arrOpts(TIERS), c.maxTier)}</div>` : ''}
       <div class="kr-set"><label>Skip faction leaders &amp; co-leaders</label>${sw('skipLeaders', c.skipLeaders)}</div>
       <div class="kr-set"><label>Hide people already contacted</label>${sw('hideContacted', c.hideContacted)}</div>
