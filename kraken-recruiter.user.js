@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Kraken Recruiter
 // @namespace    kraken.recruiter
-// @version      1.0.2
-// @description  Find faction recruits in Torn: filter players by level, estimated battle stats, last action, rank, Donator status, Xanax use and current faction, then message them with your own template. Keeps a log of who you've contacted.
+// @version      1.1.0
+// @description  Find faction recruits in Torn: filter players by level, estimated battle stats, last action, Donator status, Xanax use and their faction's ranked war tier (lower than yours, lost their last war), then message them with your own template. Keeps a log of who you've contacted.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
 // @grant        GM_xmlhttpRequest
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.0.2';
+  const VERSION = '1.1.0';
   const PREFIX = 'krec_';
   const API_GAP_MS = 1300;   // ~46 Torn calls/min, leaves room for War Room / Boot Bot on the same key
   const FF_GAP_MS = 1100;
@@ -119,9 +119,10 @@
     keepUnknownStats: false,
     activeHours: 24,         // 0 = any
     minAgeDays: 0,
-    minRank: 0,              // index into RANKS, 0 = any
-    factionMode: 'any',      // any | none | tier
+    factionMode: 'below',    // any | none | below (ranked lower than ours) | tier
     maxTier: 2,              // index into TIERS (tier mode)
+    allowFactionless: true,  // below/tier modes: factionless players pass too
+    lostMode: 'first',       // ignore | first | only — players whose faction lost its last ranked war
     skipLeaders: true,
     needDonator: false,
     minXanPerDay: 0,
@@ -135,10 +136,6 @@
   const cfg = () => Object.assign({}, DEFAULTS, S.get('settings', {}));
   const saveCfg = (patch) => S.set('settings', Object.assign(cfg(), patch));
 
-  // Torn's player ranks, lowest first (profile shows e.g. "Highly competent Civilian")
-  const RANKS = ['Any', 'Absolute beginner', 'Beginner', 'Inexperienced', 'Rookie', 'Novice', 'Below average', 'Average', 'Reasonable',
-    'Above average', 'Competent', 'Highly competent', 'Veteran', 'Distinguished', 'Highly distinguished', 'Professional', 'Star',
-    'Master', 'Outstanding', 'Celebrity', 'Supreme', 'Idolised', 'Champion', 'Heroic', 'Legendary', 'Elite', 'Invincible'];
   const TIERS = ['Unranked', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond'];
   const HOF_CATS = { level: 'Level', networth: 'Networth', rank: 'Rank', attacks: 'Attacks won', defends: 'Defends', offences: 'Crimes', revives: 'Revives', traveltime: 'Travel time', busts: 'Busts' };
   const SOURCES = { hof: 'Hall of Fame', ffs: 'FF Scouter', factions: 'Faction members', ids: 'Pasted IDs' };
@@ -172,13 +169,6 @@
     if (s < 3600) return Math.floor(s / 60) + 'm ago';
     if (s < 172800) return Math.floor(s / 3600) + 'h ago';
     return Math.floor(s / 86400) + 'd ago';
-  }
-  function rankIndex(name) {
-    if (!name) return null;
-    const n = String(name).toLowerCase();
-    let best = null, len = 0;
-    RANKS.forEach((r, i) => { if (i && n.startsWith(r.toLowerCase()) && r.length > len) { best = i; len = r.length; } });
-    return best;
   }
   function tierIndex(name) {
     if (!name) return 0;
@@ -369,9 +359,71 @@
     if (hit && Date.now() - hit.at < FAC_TTL) return hit;
     const j = await api('v2/faction/' + fid + '/basic');
     const rank = findDeep(j, (k, v) => (k === 'rank' && v && typeof v === 'object' ? v : undefined)) || {};
-    const d = { at: Date.now(), n: findDeep(j, (k, v) => (k === 'name' && typeof v === 'string' ? v : undefined)) || '', tier: rank.name || 'Unranked', div: rank.division || 0, mem: num0(findDeep(j, (k, v) => (k === 'members' && typeof v === 'number' ? v : undefined))) };
-    c[fid] = d; putCache('fac', c, 600);
+    const d = { at: Date.now(), n: findDeep(j, (k, v) => (k === 'name' && typeof v === 'string' ? v : undefined)) || '', tier: rank.name || 'Unranked', div: rank.division || 0,
+      lvl: typeof rank.level === 'number' ? rank.level : null, mem: num0(findDeep(j, (k, v) => (k === 'members' && typeof v === 'number' ? v : undefined))) };
+    c[fid] = Object.assign({}, hit || {}, d); putCache('fac', c, 600);
+    return c[fid];
+  }
+  const tierLabel = (f) => (f ? f.tier + (f.div ? ' ' + (['', 'I', 'II', 'III'][f.div] || f.div) : '') : '');
+  // compare factions by Torn's rank level when it's given, otherwise by tier only (Bronze < Silver < …)
+  function rankOf(f) { return f && typeof f.lvl === 'number' && f.lvl > 0 ? { by: 'lvl', v: f.lvl } : { by: 'tier', v: tierIndex(f && f.tier) }; }
+  function isLower(f, mine) {
+    const a = rankOf(f), b = rankOf(mine);
+    if (a.by === 'lvl' && b.by === 'lvl') return a.v < b.v;
+    return tierIndex(f.tier) < tierIndex(mine.tier);
+  }
+  // the faction's most recent finished ranked war → {lost, end, opp} (null = none on record)
+  const LOST_DAYS = 30;
+  async function lastWar(fid) {
+    const c = getCache('fac'); const hit = c[fid];
+    if (hit && hit.lw !== undefined && Date.now() - (hit.lwAt || 0) < FAC_TTL) return hit.lw;
+    let lw = null;
+    try {
+      const j = await api('v2/faction/' + fid + '/rankedwars?limit=5&sort=DESC');
+      let rows = j.rankedwars || j.wars || findDeep(j, (k, v) => (Array.isArray(v) ? v : undefined)) || [];
+      if (!Array.isArray(rows)) rows = Object.keys(rows).map((id) => Object.assign({ id }, rows[id]));
+      const now = nowS();
+      const w = rows.map((r) => r.war ? Object.assign({}, r, r.war) : r)
+        .filter((r) => Number(r.end) > 0 && Number(r.end) <= now)
+        .sort((a, b) => Number(b.end) - Number(a.end))[0];
+      if (w) {
+        let facs = w.factions || [];
+        if (!Array.isArray(facs)) facs = Object.keys(facs).map((id) => Object.assign({ id: Number(id) }, facs[id]));
+        const opp = facs.find((x) => Number(x.id || x.faction_id) !== Number(fid));
+        const winner = Number(w.winner || (w.war && w.war.winner) || 0);
+        lw = { lost: !!winner && winner !== Number(fid), end: Number(w.end), opp: opp ? opp.name || '' : '' };
+      }
+    } catch (e) { if (e.code === 2) throw e; lw = null; }
+    const c2 = getCache('fac'); c2[fid] = Object.assign({}, c2[fid] || { at: 0 }, { lw, lwAt: Date.now() }); putCache('fac', c2, 600);
+    return lw;
+  }
+  const recentLoss = (lw) => !!(lw && lw.lost && nowS() - lw.end < LOST_DAYS * 86400);
+  async function myFaction() {
+    const hit = S.get('myfac', null);
+    if (hit && Date.now() - hit.at < FAC_TTL) return hit;
+    const j = await api('v2/faction/basic');
+    const rank = findDeep(j, (k, v) => (k === 'rank' && v && typeof v === 'object' ? v : undefined)) || {};
+    const d = { at: Date.now(), fid: findDeep(j, (k, v) => (k === 'id' && typeof v === 'number' ? v : undefined)) || 0, n: findDeep(j, (k, v) => (k === 'name' && typeof v === 'string' ? v : undefined)) || '',
+      tier: rank.name || 'Unranked', div: rank.division || 0, lvl: typeof rank.level === 'number' ? rank.level : null };
+    S.set('myfac', d);
     return d;
+  }
+  // faction-based checks for a known faction ID (0 = factionless). Returns {why, f, lw}
+  async function facCheck(fid, c, mine) {
+    const ranked = c.factionMode === 'below' || c.factionMode === 'tier';
+    if (!fid) {
+      if (ranked && !c.allowFactionless) return { why: 'factionless' };
+      if (c.lostMode === 'only') return { why: 'nolost' };
+      return {};
+    }
+    if (c.factionMode === 'none') return { why: 'faction' };
+    if (mine && mine.fid && fid === mine.fid) return { why: 'ours' };
+    let f = null; try { f = await factionInfo(fid); } catch (e) { if (e.code === 2) throw e; }
+    if (f && c.factionMode === 'below' && mine && !isLower(f, mine)) return { why: 'tier', f };
+    if (f && c.factionMode === 'tier' && tierIndex(f.tier) > c.maxTier) return { why: 'tier', f };
+    let lw = null;
+    if (c.lostMode !== 'ignore') { lw = await lastWar(fid); if (c.lostMode === 'only' && !recentLoss(lw)) return { why: 'nolost', f, lw }; }
+    return { f, lw };
   }
   const num0 = (v) => (typeof v === 'number' ? v : null);
 
@@ -460,7 +512,6 @@
     if (p.lv && (p.lv < c.minLevel || p.lv > c.maxLevel)) return 'level';
     if (c.activeHours && p.la && nowS() - p.la > c.activeHours * 3600) return 'inactive';
     if (c.minAgeDays && p.age && p.age < c.minAgeDays) return 'age';
-    if (c.minRank && p.rk) { const r = rankIndex(p.rk); if (r != null && r < c.minRank) return 'rank'; }
     if (c.factionMode === 'none' && p.fid) return 'faction';
     if (c.skipLeaders && p.pos && LEADER.test(p.pos)) return 'leader';
     return null;
@@ -474,7 +525,7 @@
     return null;
   }
   function detailCheck(d, c) {
-    const pre = preCheck({ id: d.id, lv: d.lv, la: d.la, age: d.age, rk: d.rk, fid: d.fid, pos: d.pos }, Object.assign({}, c, { hideContacted: false }));
+    const pre = preCheck({ id: d.id, lv: d.lv, la: d.la, age: d.age, fid: d.fid, pos: d.pos }, Object.assign({}, c, { hideContacted: false }));
     if (pre) return pre;
     if (c.needDonator && d.don === 0) return 'donator';
     if (c.minXanPerDay > 0) { const x = xanPerDay(d); if (x != null && x < c.minXanPerDay) return 'xanax'; }
@@ -486,7 +537,7 @@
   let scanning = false, stopReq = false;
   const R = { list: [], meta: null };
   const saveResults = () => { S.set('results', R.list.slice(0, 300)); S.set('resultsMeta', R.meta); };
-  const REJECT_LABEL = { contacted: 'already contacted', level: 'level', inactive: 'inactive', age: 'account age', rank: 'rank', faction: 'in a faction', leader: 'faction leaders', nostats: 'no stat estimate', stats: 'stats', donator: 'not Donator', xanax: 'low Xanax', tier: 'faction tier', error: 'lookup failed' };
+  const REJECT_LABEL = { contacted: 'already contacted', level: 'level', inactive: 'inactive', age: 'account age', rank: 'rank', faction: 'in a faction', leader: 'faction leaders', nostats: 'no stat estimate', stats: 'stats', donator: 'not Donator', xanax: 'low Xanax', tier: 'faction ranked too high', ours: 'our own faction', factionless: 'factionless', nolost: 'faction didn\'t just lose', error: 'lookup failed' };
 
   async function runScan(fresh) {
     if (scanning) return;
@@ -504,6 +555,11 @@
     const rej = R.meta.rej, bump = (k) => { rej[k] = (rej[k] || 0) + 1; };
     const have = new Set(R.list.map((r) => r.id));
     onWait = (ms) => setStatus('Torn asked us to slow down — waiting ' + Math.round(ms / 1000) + 's…');
+    let mine = null;
+    if (c.factionMode === 'below') {
+      try { mine = await myFaction(); } catch (e) { mine = null; }
+      if (!mine || !mine.fid) { scanning = false; setStatus('Couldn\'t read your faction\'s rank — check your key, or pick another faction option.'); render(); return; }
+    }
     const src = makeSource(c);
     const startCount = R.list.length, found = () => R.list.length - startCount;
     let pages = 0, emptyPages = 0;
@@ -533,17 +589,25 @@
         }
         for (const p of batch) {
           if (stopReq || found() >= c.maxResults || R.meta.looked >= c.maxLookups) break;
+          // faction known from the source (Hall of Fame, faction lists): check it before spending a player look-up
+          let fc = null;
+          if (p.fid != null && c.factionMode !== 'any' || p.fid != null && c.lostMode === 'only') {
+            fc = await facCheck(p.fid, c, mine);
+            if (fc.why) { bump(fc.why); continue; }
+          }
           R.meta.looked++;
           setStatus('Checking ' + (p.n || '#' + p.id) + ' — ' + R.list.length + ' found, ' + R.meta.looked + '/' + c.maxLookups + ' looked up');
           let d;
           try { d = await playerDetail(p.id); } catch (e) { if (e.code === 2) throw e; bump('error'); continue; }
           const why = detailCheck(d, c);
           if (why) { bump(why); continue; }
-          let f = null;
-          if (d.fid) { // faction name + ranked tier (cached 12h per faction)
-            try { f = await factionInfo(d.fid); } catch (e) { /* show without */ } }
-          if (c.factionMode === 'tier' && d.fid && f && tierIndex(f.tier) > c.maxTier) { bump('tier'); continue; }
-          const row = Object.assign({}, d, { bs: p.bs == null ? null : p.bs, bsh: p.bsh || '', ftier: f ? f.tier + (f.div ? ' ' + ['', 'I', 'II', 'III'][f.div] : '') : '', fn: d.fn || (f && f.n) || '' });
+          if (!fc || p.fid !== d.fid) fc = await facCheck(d.fid, c, mine);
+          if (fc.why) { bump(fc.why); continue; }
+          let f = fc.f || null;
+          if (d.fid && !f) { try { f = await factionInfo(d.fid); } catch (e) { /* show without */ } }
+          const lw = fc.lw || null;
+          const row = Object.assign({}, d, { bs: p.bs == null ? null : p.bs, bsh: p.bsh || '', ftier: tierLabel(f), fn: d.fn || (f && f.n) || '',
+            lost: recentLoss(lw) ? 1 : 0, lwEnd: lw ? lw.end : 0, lwOpp: lw ? lw.opp : '', lwRes: lw ? (lw.lost ? 'L' : 'W') : '' });
           R.list.push(row); have.add(row.id); saveResults();
           if (tab === 'results') renderBody();
           refreshIcon();
@@ -559,9 +623,10 @@
   }
 
   function sorted(list) {
-    const k = cfg().sortBy;
+    const c = cfg(), k = c.sortBy;
     const val = (r) => k === 'stats' ? (r.bs || 0) : k === 'xan' ? (xanPerDay(r) || 0) : k === 'level' ? r.lv : k === 'active' ? r.la : k === 'age' ? r.age : 0;
-    return list.slice().sort((a, b) => val(b) - val(a));
+    const lostFirst = c.lostMode !== 'ignore';
+    return list.slice().sort((a, b) => (lostFirst ? (b.lost || 0) - (a.lost || 0) : 0) || val(b) - val(a));
   }
 
   // ───────────────────────── messaging ─────────────────────────
@@ -850,14 +915,16 @@
       <div class="kr-set"><label>Battle stats (estimate)<small>e.g. 50m to 1.5b — blank = any. From FF Scouter</small></label><span class="pair">${txt('minStats', c.minStats, 'min')}${txt('maxStats', c.maxStats, 'max')}</span></div>
       <div class="kr-set"><label>Keep players with no estimate</label>${sw('keepUnknownStats', c.keepUnknownStats)}</div>
       <div class="kr-set"><label>Last action within</label>${sel('activeHours', activeOpts, c.activeHours)}</div>
-      <div class="kr-set"><label>Rank at least</label>${sel('minRank', arrOpts(RANKS), c.minRank)}</div>
       <div class="kr-set"><label>Account age at least (days)<small>0 = any</small></label>${num('minAgeDays', c.minAgeDays)}</div>
       <div class="kr-set"><label>Donator only<small>Donator pack or subscriber</small></label>${sw('needDonator', c.needDonator)}</div>
       <div class="kr-set"><label>Xanax per day at least<small>Lifetime Xanax ÷ account age. 0 = off</small></label><input type="number" step="0.1" min="0" data-k="minXanPerDay" value="${esc(c.minXanPerDay)}"></div>
 
       <div class="kr-h">Current faction</div>
-      <div class="kr-chips">${[['any', 'Any'], ['none', 'Factionless only'], ['tier', 'Faction tier up to…']].map(([v, l]) => `<button type="button" class="kr-chip${c.factionMode === v ? ' on' : ''}" data-fm="${v}">${l}</button>`).join('')}</div>
-      ${c.factionMode === 'tier' ? `<div class="kr-set"><label>Highest ranked-war tier<small>Factionless players always pass</small></label>${sel('maxTier', arrOpts(TIERS), c.maxTier)}</div>` : ''}
+      <div class="kr-chips">${[['below', 'Ranked below ours'], ['tier', 'Up to a tier…'], ['none', 'Factionless only'], ['any', 'Any']].map(([v, l]) => `<button type="button" class="kr-chip${c.factionMode === v ? ' on' : ''}" data-fm="${v}">${l}</button>`).join('')}</div>
+      ${c.factionMode === 'below' ? `<div class="kr-muted">${(() => { const m = S.get('myfac', null); return m && m.n ? 'Your faction: <b>' + esc(m.n) + '</b> — ' + esc(tierLabel(m)) + '. Only players in lower-ranked factions are shown.' : 'Reads your faction\'s ranked war rank (e.g. Gold II) when you search, and only shows players in factions ranked below it.'; })()}</div>` : ''}
+      ${c.factionMode === 'tier' ? `<div class="kr-set"><label>Highest ranked-war tier</label>${sel('maxTier', arrOpts(TIERS), c.maxTier)}</div>` : ''}
+      ${c.factionMode === 'below' || c.factionMode === 'tier' ? `<div class="kr-set"><label>Include factionless players</label>${sw('allowFactionless', c.allowFactionless)}</div>` : ''}
+      <div class="kr-set"><label>Factions that lost their last war<small>Ranked war lost in the last ${LOST_DAYS} days — often unhappy members. Uses 1 extra call per faction</small></label>${sel('lostMode', { ignore: 'Ignore', first: 'Show first', only: 'Only these' }, c.lostMode)}</div>
       <div class="kr-set"><label>Skip faction leaders &amp; co-leaders</label>${sw('skipLeaders', c.skipLeaders)}</div>
       <div class="kr-set"><label>Hide people already contacted</label>${sw('hideContacted', c.hideContacted)}</div>
 
@@ -878,12 +945,14 @@
     const tags = [];
     if (r.don === 1) tags.push('<span class="kr-tag ok">Donator</span>'); else if (r.don === 0) tags.push('<span class="kr-tag bad">No Donator</span>');
     if (r.st && r.st !== 'Okay') tags.push('<span class="kr-tag">' + esc(r.sd || r.st) + '</span>');
+    if (r.lost) tags.push('<span class="kr-tag bad">💔 Lost last war' + (r.lwOpp ? ' vs ' + esc(r.lwOpp) : '') + ' · ' + ago(r.lwEnd) + '</span>');
+    else if (r.lwRes === 'W') tags.push('<span class="kr-tag">Won last war</span>');
     if (lg) tags.push('<span class="kr-tag ok">' + esc(lg.s) + ' ' + ago(lg.t) + '</span>');
     const fac = r.fid ? `<a href="https://www.torn.com/factions.php?step=profile&ID=${r.fid}" target="_blank" style="color:#9fb3c8">${esc(r.fn || 'Faction ' + r.fid)}</a>${r.ftier ? ' (' + esc(r.ftier) + ')' : ''}${r.pos ? ' · ' + esc(r.pos) : ''}${r.fd ? ' · ' + r.fd + 'd' : ''}` : '<span class="pos" style="color:#58d68d">No faction</span>';
     return `<div class="kr-card${lg ? ' done' : ''}">
       <div class="top"><a class="nm" href="https://www.torn.com/profiles.php?XID=${r.id}" target="_blank">${esc(r.n || '#' + r.id)}</a><span class="kr-muted">[${r.id}] Lv ${r.lv}</span>
         <span class="bs" title="FF Scouter estimate">${r.bs ? esc(r.bsh || fmtBig(r.bs)) : '<span class="kr-muted">stats ?</span>'}</span></div>
-      <div class="meta">${esc(r.rk || '')}${r.age ? ' · ' + fmtN(r.age) + ' days old' : ''} · active ${ago(r.la)}<br>
+      <div class="meta">${r.age ? fmtN(r.age) + ' days old · ' : ''}active ${ago(r.la)}<br>
         ${fac}<br>
         Xanax ${r.xan == null ? '?' : fmtN(r.xan)}${x != null ? ' (' + x.toFixed(2) + '/day)' : ''} · Refills ${r.ref == null ? '?' : fmtN(r.ref)} · Attacks won ${r.aw == null ? '?' : fmtN(r.aw)}${r.nw ? ' · NW $' + fmtBig(r.nw) : ''}${r.as ? ' · Streak ' + r.as + 'd' : ''}
         <div>${tags.join('')}</div></div>
@@ -978,7 +1047,7 @@
       setStatus(v.ok ? 'Found and saved your key (' + v.name + ').' : v.reason); render();
     } else if (a === 'delKey') { saveCfg({ apiKey: '' }); S.del('me'); setStatus('Key removed.'); render(); }
     else if (a === 'resetTpl') { saveCfg({ subject: DEFAULTS.subject, body: DEFAULTS.body }); renderBody(); }
-    else if (a === 'clearCache') { S.del('det'); S.del('fac'); S.del('lvlStart'); toast('Saved look-ups cleared'); }
+    else if (a === 'clearCache') { S.del('det'); S.del('fac'); S.del('lvlStart'); S.del('myfac'); toast('Saved look-ups cleared'); }
     else if (a === 'clearLog') { if (confirmTap(t)) { saveLog({}); renderBody(); refreshIcon(); toast('Contacted log cleared'); } }
   }
   // two-tap confirm (no browser dialogs)
@@ -996,12 +1065,12 @@
     const k = t.dataset.k; if (!k) return;
     let v = t.type === 'checkbox' ? t.checked : t.value;
     if (t.type === 'number') v = v === '' ? DEFAULTS[k] : Math.max(0, Number(v));
-    if (['minRank', 'maxTier', 'activeHours'].includes(k)) v = Number(v);
+    if (['maxTier', 'activeHours'].includes(k)) v = Number(v);
     if (k === 'minLevel' || k === 'maxLevel') v = Math.min(100, Math.max(1, Math.round(v)));
     if (k === 'maxResults' || k === 'maxLookups') v = Math.max(1, Math.round(v));
     saveCfg({ [k]: v });
     if (k === 'dockIcon') applyDock();
-    if (k === 'sortBy' || k === 'hofCat') renderBody();
+    if (k === 'sortBy' || k === 'hofCat' || k === 'lostMode' || k === 'maxTier') renderBody();
   }
 
   // ───────────────────────── start ─────────────────────────
@@ -1014,5 +1083,5 @@
     window.addEventListener('hashchange', composeFill);
   }
   start();
-  window.__KRECRUITER__ = { cfg, saveCfg, runScan, parseDetail, parseBig, rankIndex, tierIndex, preCheck, detailCheck, statsCheck, levelStart, makeSource, R, getLog, fillTemplate };
+  window.__KRECRUITER__ = { cfg, saveCfg, runScan, parseDetail, parseBig, tierIndex, facCheck, rankOf, lastWar, preCheck, detailCheck, statsCheck, levelStart, makeSource, R, getLog, fillTemplate };
 })();
