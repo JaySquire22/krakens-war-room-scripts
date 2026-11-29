@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Recruiter
 // @namespace    kraken.recruiter
-// @version      1.1.0
+// @version      1.2.0
 // @description  Find faction recruits in Torn: filter players by level, estimated battle stats, last action, Donator status, Xanax use and their faction's ranked war tier (lower than yours, lost their last war), then message them with your own template. Keeps a log of who you've contacted.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const PREFIX = 'krec_';
   const API_GAP_MS = 1300;   // ~46 Torn calls/min, leaves room for War Room / Boot Bot on the same key
   const FF_GAP_MS = 1100;
@@ -108,7 +108,7 @@
     apiKey: '',
     ffKey: '',               // blank = use the Torn key
     dockIcon: true,
-    source: 'hof',           // hof | ffs | factions | ids
+    source: 'losers',        // losers | hof | ffs | factions | ids
     hofCat: 'level',
     factionIds: '',
     pasteIds: '',
@@ -129,6 +129,10 @@
     hideContacted: true,
     maxResults: 25,
     maxLookups: 150,
+    untilFound: true,        // keep going until maxResults found (safety cap UNTIL_CAP look-ups)
+    hideSeenDays: 7,         // don't show the same person again for this many days (0 = off)
+    skipBusy: false,         // skip players in hospital, jail or travelling
+    facRescanDays: 3,        // War losers: a faction already read is skipped for this many days
     sortBy: 'stats',
     subject: 'Invite to {myfaction}',
     body: DEFAULT_BODY,
@@ -138,7 +142,8 @@
 
   const TIERS = ['Unranked', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond'];
   const HOF_CATS = { level: 'Level', networth: 'Networth', rank: 'Rank', attacks: 'Attacks won', defends: 'Defends', offences: 'Crimes', revives: 'Revives', traveltime: 'Travel time', busts: 'Busts' };
-  const SOURCES = { hof: 'Hall of Fame', ffs: 'FF Scouter', factions: 'Faction members', ids: 'Pasted IDs' };
+  const SOURCES = { losers: 'War losers', hof: 'Hall of Fame', ffs: 'FF Scouter', factions: 'Faction members', ids: 'Pasted IDs' };
+  const UNTIL_CAP = 1500;
 
   // ───────────────────────── helpers ─────────────────────────
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -451,7 +456,84 @@
     return lo;
   }
 
-  function makeSource(c) {
+  // v2 ranked war list → [{id,start,end,winner,factions:[{id,name}]}]
+  function warRows(j) {
+    let raw = j.rankedwars || j.wars || findDeep(j, (k, v) => (Array.isArray(v) ? v : undefined)) || [];
+    if (!Array.isArray(raw)) raw = Object.keys(raw).map((id) => Object.assign({ id: Number(id) }, raw[id]));
+    return raw.map((w) => {
+      const inner = w.war || w;
+      let facs = w.factions || inner.factions || [];
+      if (!Array.isArray(facs)) facs = Object.keys(facs).map((id) => Object.assign({ id: Number(id) }, facs[id]));
+      return { id: Number(w.id || w.war_id), start: Number(inner.start) || 0, end: Number(inner.end) || 0, winner: Number(inner.winner != null ? inner.winner : w.winner) || 0,
+        factions: facs.map((f) => ({ id: Number(f.id || f.faction_id), name: f.name || '' })) };
+    }).filter((w) => w.start);
+  }
+  function memberRows(j, fid) {
+    let m = j.members || []; if (!Array.isArray(m)) m = Object.keys(m).map((id) => Object.assign({ id: Number(id) }, m[id]));
+    return m.map((x) => ({ id: Number(x.id || x.player_id), n: x.name || '', lv: Number(x.level) || 0, la: Number(x.last_action && (x.last_action.timestamp || x.last_action.time)) || 0,
+      fid, pos: x.position || '', st: (x.status && x.status.state) || '', fd: Number(x.days_in_faction) || 0 })).filter((x) => x.id);
+  }
+  // remember a faction's last war result so lastWar() doesn't need its own call
+  function noteWar(fid, lw) {
+    const c = getCache('fac'); const cur = c[fid] || { at: 0 };
+    if (cur.lw && cur.lw.end >= lw.end && Date.now() - (cur.lwAt || 0) < FAC_TTL) return;
+    c[fid] = Object.assign({}, cur, { lw, lwAt: Date.now() }); putCache('fac', c, 600);
+  }
+
+  function makeSource(c, ctx) {
+    if (c.source === 'losers') {
+      const done = S.get('facDone', {}); // fid → when its members were last read
+      const queue = [], queued = new Set();
+      let to = null, finished = false, lastMin = Infinity;
+      const cutoff = nowS() - LOST_DAYS * 86400;
+      async function fill() {
+        while (!queue.length && !finished) {
+          setStatus('Reading recent ranked wars…');
+          const rows = warRows(await api('v2/torn/rankedwars?limit=100&sort=DESC' + (to ? '&to=' + to : '')));
+          if (!rows.length) { finished = true; break; }
+          const minStart = Math.min(...rows.map((w) => w.start));
+          if (minStart >= lastMin) { finished = true; } // paging stopped moving
+          lastMin = minStart; to = minStart - 1;
+          const now = nowS();
+          rows.sort((a, b) => b.end - a.end).forEach((w) => {
+            if (!w.end || w.end > now || !w.winner) return;      // still running / no result
+            if (w.end < cutoff) return;
+            w.factions.forEach((f) => {
+              const opp = w.factions.find((x) => x.id !== f.id);
+              const lost = f.id !== w.winner;
+              noteWar(f.id, { lost, end: w.end, opp: opp ? opp.name : '' });
+              if (!lost || queued.has(f.id)) return;
+              queued.add(f.id);
+              if (done[f.id] && Date.now() - done[f.id] < c.facRescanDays * 86400000) { ctx.bump('facSeen'); return; }
+              queue.push({ fid: f.id, name: f.name, end: w.end, opp: opp ? opp.name : '' });
+            });
+          });
+          if (rows.every((w) => w.end && w.end < cutoff)) finished = true;
+        }
+      }
+      return {
+        label: 'War losers',
+        async next() {
+          for (;;) {
+            await fill();
+            const L = queue.shift();
+            if (!L) return null;
+            if (ctx.stopped()) return null;
+            // check the faction itself first: one call can rule out every member
+            const fc = await facCheck(L.fid, c, ctx.mine);
+            if (fc.why) { ctx.bump(fc.why === 'tier' ? 'facTier' : fc.why); continue; }
+            setStatus('Reading members of ' + (L.name || 'faction ' + L.fid) + ' (lost ' + ago(L.end) + ')…');
+            const rows = memberRows(await api('v2/faction/' + L.fid + '/members?striptags=true'), L.fid);
+            done[L.fid] = Date.now();
+            Object.keys(done).forEach((k) => { if (Date.now() - done[k] > 30 * 86400000) delete done[k]; });
+            S.set('facDone', done);
+            ctx.facs++;
+            rows.forEach((r) => { r.fc = fc; });
+            return rows;
+          }
+        },
+      };
+    }
     if (c.source === 'hof') {
       const curKey = 'cur_' + c.hofCat + '_' + (c.hofCat === 'level' ? c.minLevel + '_' + c.maxLevel : '');
       let offset = null, done = false;
@@ -494,9 +576,7 @@
           if (i >= list.length) return null;
           const fid = list[i++];
           setStatus('Reading members of faction ' + fid + '…');
-          const j = await api('v2/faction/' + fid + '/members?striptags=true');
-          let m = j.members || []; if (!Array.isArray(m)) m = Object.keys(m).map((id) => Object.assign({ id: Number(id) }, m[id]));
-          return m.map((x) => ({ id: Number(x.id || x.player_id), n: x.name || '', lv: Number(x.level) || 0, la: Number(x.last_action && (x.last_action.timestamp || x.last_action.time)) || 0, fid, pos: x.position || '' })).filter((x) => x.id);
+          return memberRows(await api('v2/faction/' + fid + '/members?striptags=true'), fid);
         },
       };
     }
@@ -507,8 +587,11 @@
   // ───────────────────────── filters ─────────────────────────
   const LEADER = /^(leader|co-leader)$/i;
   // quick checks on what the source already told us (no API cost). Unknown values pass.
-  function preCheck(p, c, log) {
-    if (c.hideContacted && log[p.id]) return 'contacted';
+  const BUSY = /hospital|jail|travel|abroad|federal/i;
+  function preCheck(p, c, log, seen) {
+    if (c.hideContacted && log && log[p.id]) return 'contacted';
+    if (seen && c.hideSeenDays && seen[p.id] && nowS() - seen[p.id] < c.hideSeenDays * 86400) return 'seen';
+    if (c.skipBusy && p.st && BUSY.test(p.st)) return 'busy';
     if (p.lv && (p.lv < c.minLevel || p.lv > c.maxLevel)) return 'level';
     if (c.activeHours && p.la && nowS() - p.la > c.activeHours * 3600) return 'inactive';
     if (c.minAgeDays && p.age && p.age < c.minAgeDays) return 'age';
@@ -525,7 +608,7 @@
     return null;
   }
   function detailCheck(d, c) {
-    const pre = preCheck({ id: d.id, lv: d.lv, la: d.la, age: d.age, fid: d.fid, pos: d.pos }, Object.assign({}, c, { hideContacted: false }));
+    const pre = preCheck({ id: d.id, lv: d.lv, la: d.la, age: d.age, fid: d.fid, pos: d.pos, st: d.st }, c, null, null);
     if (pre) return pre;
     if (c.needDonator && d.don === 0) return 'donator';
     if (c.minXanPerDay > 0) { const x = xanPerDay(d); if (x != null && x < c.minXanPerDay) return 'xanax'; }
@@ -536,8 +619,8 @@
   // ───────────────────────── scan ─────────────────────────
   let scanning = false, stopReq = false;
   const R = { list: [], meta: null };
-  const saveResults = () => { S.set('results', R.list.slice(0, 300)); S.set('resultsMeta', R.meta); };
-  const REJECT_LABEL = { contacted: 'already contacted', level: 'level', inactive: 'inactive', age: 'account age', rank: 'rank', faction: 'in a faction', leader: 'faction leaders', nostats: 'no stat estimate', stats: 'stats', donator: 'not Donator', xanax: 'low Xanax', tier: 'faction ranked too high', ours: 'our own faction', factionless: 'factionless', nolost: 'faction didn\'t just lose', error: 'lookup failed' };
+  const saveResults = () => { S.set('results', R.list.filter((r) => !r.pend).slice(0, 300)); S.set('resultsMeta', R.meta); };
+  const REJECT_LABEL = { contacted: 'already contacted', level: 'level', inactive: 'inactive', age: 'account age', rank: 'rank', faction: 'in a faction', leader: 'faction leaders', nostats: 'no stat estimate', stats: 'stats', donator: 'not Donator', xanax: 'low Xanax', tier: 'faction ranked too high', facTier: 'whole factions ranked too high', facSeen: 'factions read recently', seen: 'shown recently', busy: 'hospital/jail/travelling', ours: 'our own faction', factionless: 'factionless', nolost: 'faction didn\'t just lose', error: 'lookup failed' };
 
   async function runScan(fresh) {
     if (scanning) return;
@@ -560,64 +643,80 @@
       try { mine = await myFaction(); } catch (e) { mine = null; }
       if (!mine || !mine.fid) { scanning = false; setStatus('Couldn\'t read your faction\'s rank — check your key, or pick another faction option.'); render(); return; }
     }
-    const src = makeSource(c);
+    const ctx = { mine, bump, facs: 0, stopped: () => stopReq };
+    const src = makeSource(c, ctx);
+    const cap = c.untilFound ? UNTIL_CAP : c.maxLookups;
     const startCount = R.list.length, found = () => R.list.length - startCount;
-    let pages = 0, emptyPages = 0;
+    const seen = S.get('seen', {});
+    let emptyPages = 0;
+    const show = () => { saveResults(); if (tab === 'results') renderBody(); refreshIcon(); };
     try {
-      while (!stopReq && found() < c.maxResults && R.meta.looked < c.maxLookups) {
+      while (!stopReq && found() < c.maxResults && R.meta.looked < cap) {
         setStatus('Fetching candidates from ' + src.label + '…');
         let batch = await src.next();
         if (!batch) break;
-        pages++;
         const log = getLog();
-        batch = batch.filter((p) => { if (have.has(p.id)) return false; const r = preCheck(p, c, log); if (r) { bump(r); return false; } return true; });
+        batch = batch.filter((p) => { if (have.has(p.id)) return false; const r = preCheck(p, c, log, seen); if (r) { bump(r); return false; } return true; });
         R.meta.seen += batch.length;
         if (!batch.length) {
-          // Hall of Fame pages where nobody passes are cheap but can go on a long way — cap them
+          // pages where nobody passes are cheap but can go on a long way — cap them
           if (++emptyPages >= 40) { setStatus('40 pages in a row had nobody matching — try looser filters.'); break; }
           continue;
         }
         emptyPages = 0;
         // battle stat estimates for the whole batch in one FF Scouter call (shown on every card)
-        {
-          const need = batch.filter((p) => p.bs === undefined).map((p) => p.id);
-          if (need.length) {
-            try { const st = await ffStats(need); batch.forEach((p) => { if (st[p.id]) { p.bs = st[p.id].bs; p.bsh = st[p.id].human; } }); }
-            catch (e) { if (wantStats) { setStatus('FF Scouter: ' + e.message); stopReq = true; break; } }
-          }
-          batch = batch.filter((p) => { const r = statsCheck(p.bs == null ? null : p.bs, c); if (r) { bump(r); return false; } return true; });
+        const need = batch.filter((p) => p.bs === undefined).map((p) => p.id);
+        if (need.length) {
+          setStatus('Getting stat estimates for ' + need.length + ' players…');
+          try { const st = await ffStats(need); batch.forEach((p) => { if (st[p.id]) { p.bs = st[p.id].bs; p.bsh = st[p.id].human; } }); }
+          catch (e) { if (wantStats) { setStatus('FF Scouter: ' + e.message); stopReq = true; break; } }
         }
+        batch = batch.filter((p) => { const r = statsCheck(p.bs == null ? null : p.bs, c); if (r) { bump(r); return false; } return true; });
+        // best-looking first: highest estimate, then most recently active
+        batch.sort((x, y) => (y.bs || 0) - (x.bs || 0) || (y.la || 0) - (x.la || 0));
         for (const p of batch) {
-          if (stopReq || found() >= c.maxResults || R.meta.looked >= c.maxLookups) break;
-          // faction known from the source (Hall of Fame, faction lists): check it before spending a player look-up
-          let fc = null;
-          if (p.fid != null && c.factionMode !== 'any' || p.fid != null && c.lostMode === 'only') {
+          if (stopReq || found() >= c.maxResults || R.meta.looked >= cap) break;
+          // faction known from the source: check it before spending a player look-up
+          let fc = p.fc || null;
+          if (!fc && p.fid != null && (c.factionMode !== 'any' || c.lostMode === 'only')) {
             fc = await facCheck(p.fid, c, mine);
             if (fc.why) { bump(fc.why); continue; }
           }
+          // show the card straight away; Donator / Xanax etc. fill in once the look-up is back
+          const f0 = fc && fc.f, lw0 = fc && fc.lw;
+          const row = { id: p.id, n: p.n || '', lv: p.lv || 0, la: p.la || 0, fid: p.fid || 0, pos: p.pos || '', fd: p.fd || 0, st: p.st || '', age: p.age || 0,
+            bs: p.bs == null ? null : p.bs, bsh: p.bsh || '', fn: (f0 && f0.n) || '', ftier: tierLabel(f0), don: null, xan: null, pend: 1,
+            lost: recentLoss(lw0) ? 1 : 0, lwEnd: lw0 ? lw0.end : 0, lwOpp: lw0 ? lw0.opp : '', lwRes: lw0 ? (lw0.lost ? 'L' : 'W') : '' };
+          R.list.push(row); have.add(row.id); show();
           R.meta.looked++;
-          setStatus('Checking ' + (p.n || '#' + p.id) + ' — ' + R.list.length + ' found, ' + R.meta.looked + '/' + c.maxLookups + ' looked up');
+          setStatus('Checking ' + (p.n || '#' + p.id) + ' — ' + (found() - 1) + ' found so far · ' + R.meta.looked + ' looked up' + (ctx.facs ? ' · ' + ctx.facs + ' factions' : ''));
+          const drop = (why) => { bump(why); const i = R.list.indexOf(row); if (i >= 0) R.list.splice(i, 1); show(); };
           let d;
-          try { d = await playerDetail(p.id); } catch (e) { if (e.code === 2) throw e; bump('error'); continue; }
+          try { d = await playerDetail(p.id); } catch (e) { if (e.code === 2) { drop('error'); throw e; } drop('error'); continue; }
           const why = detailCheck(d, c);
-          if (why) { bump(why); continue; }
+          if (why) { drop(why); continue; }
           if (!fc || p.fid !== d.fid) fc = await facCheck(d.fid, c, mine);
-          if (fc.why) { bump(fc.why); continue; }
+          if (fc.why) { drop(fc.why); continue; }
           let f = fc.f || null;
           if (d.fid && !f) { try { f = await factionInfo(d.fid); } catch (e) { /* show without */ } }
           const lw = fc.lw || null;
-          const row = Object.assign({}, d, { bs: p.bs == null ? null : p.bs, bsh: p.bsh || '', ftier: tierLabel(f), fn: d.fn || (f && f.n) || '',
+          Object.assign(row, d, { bs: row.bs, bsh: row.bsh, ftier: tierLabel(f), fn: d.fn || (f && f.n) || '', pend: 0,
             lost: recentLoss(lw) ? 1 : 0, lwEnd: lw ? lw.end : 0, lwOpp: lw ? lw.opp : '', lwRes: lw ? (lw.lost ? 'L' : 'W') : '' });
-          R.list.push(row); have.add(row.id); saveResults();
-          if (tab === 'results') renderBody();
-          refreshIcon();
+          delete row.pend;
+          seen[row.id] = nowS();
+          show();
         }
       }
-      const reason = stopReq ? 'Stopped.' : found() >= c.maxResults ? 'Found ' + found() + ' new — that\'s your max per search.' : R.meta.looked >= c.maxLookups ? 'Hit the lookup limit (' + c.maxLookups + ').' : 'Source finished.';
+      // keep the seen list tidy
+      const keepS = nowS() - 60 * 86400; Object.keys(seen).forEach((k) => { if (seen[k] < keepS) delete seen[k]; });
+      S.set('seen', seen);
+      const reason = stopReq ? 'Stopped.' : found() >= c.maxResults ? 'Found ' + found() + ' new.' : R.meta.looked >= cap ? 'Hit the look-up limit (' + cap + ').' : src.label + ' has no one else matching right now.';
       setStatus(reason + ' ' + R.list.length + ' candidate' + (R.list.length === 1 ? '' : 's') + ' • ' + apiCalls + ' Torn calls');
     } catch (e) {
       setStatus('Scan stopped: ' + e.message);
     } finally {
+      S.set('seen', S.get('seen', {}));
+      R.list = R.list.filter((r) => !r.pend); // a stopped look-up leaves no half-filled card
       scanning = false; onWait = null; saveResults(); render(); refreshIcon();
     }
   }
@@ -896,6 +995,7 @@
   function searchHTML() {
     const c = cfg();
     const srcHelp = {
+      losers: 'Finds factions that lost a ranked war in the last ' + LOST_DAYS + ' days (most recent first), checks each faction\'s rank once, then reads all its members in one go. Each search moves on to factions you haven\'t read yet.',
       hof: 'Reads Torn\'s Hall of Fame 100 players at a time. Each new search carries on where the last one stopped, so you keep seeing fresh names.',
       ffs: 'Asks FF Scouter for players in your level range (people roughly your strength or weaker). Needs your key registered at ffscouter.com.',
       factions: 'Checks every member of the factions you list — handy for small or dying factions.',
@@ -930,19 +1030,25 @@
 
       <div class="kr-h">Limits</div>
       <div class="kr-set"><label>Stop after this many new matches</label>${num('maxResults', c.maxResults)}</div>
-      <div class="kr-set"><label>Most players to look up<small>Each look-up is 1 Torn call (about 1.3s)</small></label>${num('maxLookups', c.maxLookups)}</div>
+      <div class="kr-set"><label>Keep going until that many are found<small>Off = stop after a set number of look-ups</small></label>${sw('untilFound', c.untilFound)}</div>
+      ${c.untilFound ? '' : `<div class="kr-set"><label>Most players to look up<small>Each look-up is 1 Torn call (about 1.3s)</small></label>${num('maxLookups', c.maxLookups)}</div>`}
+      <div class="kr-set"><label>Don't show the same person again for (days)<small>0 = off. Keeps each search fresh</small></label>${num('hideSeenDays', c.hideSeenDays)}</div>
+      <div class="kr-set"><label>Skip hospital, jail &amp; travelling</label>${sw('skipBusy', c.skipBusy)}</div>
+      ${c.source === 'losers' ? `<div class="kr-set"><label>Skip factions read in the last (days)</label>${num('facRescanDays', c.facRescanDays)}</div>` : ''}
 
       <div class="kr-row" style="margin-top:12px">
         ${scanning ? '<button class="kr-btn red" data-a="stop">⏹ Stop</button>' : '<button class="kr-btn blue" data-a="scan">🔎 Find candidates</button><button class="kr-btn" data-a="scanFresh">Clear results &amp; search</button>'}
       </div>
       ${c.source === 'hof' ? '<div class="kr-row"><button class="kr-btn sm" data-a="resetCur">↺ Start the Hall of Fame from the top again</button></div>' : ''}
-      <p class="kr-muted">Rough time: about ${Math.round(c.maxLookups * API_GAP_MS / 60000) || 1} min at most for ${c.maxLookups} look-ups. You can keep using Torn in another tab while it runs — leaving this page stops the search (results are kept).</p>`;
+      ${c.source === 'losers' ? '<div class="kr-row"><button class="kr-btn sm" data-a="resetFac">↺ Read every losing faction again</button></div>' : ''}
+      <p class="kr-muted">Each player who passes the quick checks takes one Torn call (about 1.3s), so ${c.maxResults} matches usually take a few minutes. Cards appear as soon as they're found. You can keep using Torn in another tab while it runs — leaving this page stops the search (results are kept).</p>`;
   }
 
   function cardHTML(r, log) {
     const lg = log[r.id];
     const x = xanPerDay(r);
     const tags = [];
+    if (r.pend) tags.push('<span class="kr-tag">⏳ checking…</span>');
     if (r.don === 1) tags.push('<span class="kr-tag ok">Donator</span>'); else if (r.don === 0) tags.push('<span class="kr-tag bad">No Donator</span>');
     if (r.st && r.st !== 'Okay') tags.push('<span class="kr-tag">' + esc(r.sd || r.st) + '</span>');
     if (r.lost) tags.push('<span class="kr-tag bad">💔 Lost last war' + (r.lwOpp ? ' vs ' + esc(r.lwOpp) : '') + ' · ' + ago(r.lwEnd) + '</span>');
@@ -1008,7 +1114,7 @@
 
       <div class="kr-h">General</div>
       <div class="kr-set"><label>Dock icon in Torn's top bar<small>Sits next to War Room / Boot Bot when there's room; floats otherwise</small></label>${sw('dockIcon', c.dockIcon)}</div>
-      <div class="kr-row"><button class="kr-btn sm" data-a="clearCache">Clear saved look-ups</button><button class="kr-btn sm red" data-a="clearLog">Clear contacted log</button></div>
+      <div class="kr-row"><button class="kr-btn sm" data-a="clearCache">Clear saved look-ups</button><button class="kr-btn sm" data-a="forgetSeen">Forget who's been shown</button><button class="kr-btn sm red" data-a="clearLog">Clear contacted log</button></div>
       <p class="kr-muted" style="margin-top:14px">Kraken Recruiter v${VERSION} © -TheKraken- [3616083]. Not to be copied or redistributed without permission. Only contacts api.torn.com and ffscouter.com. Never sends messages for you.</p>`;
   }
 
@@ -1034,6 +1140,8 @@
     else if (a === 'scanFresh') runScan(true);
     else if (a === 'stop') { stopReq = true; setStatus('Stopping…'); }
     else if (a === 'resetCur') { const c = cfg(); S.del('cur_' + c.hofCat + '_' + (c.hofCat === 'level' ? c.minLevel + '_' + c.maxLevel : '')); toast('Next search starts from the top of the list'); }
+    else if (a === 'resetFac') { S.del('facDone'); toast('Next search reads every losing faction again'); }
+    else if (a === 'forgetSeen') { S.del('seen'); toast('Everyone can show up again'); }
     else if (a === 'clearRes') { R.list = []; R.meta = null; saveResults(); render(); refreshIcon(); }
     else if (a === 'saveKey') {
       const k = (document.getElementById('kr-key').value || '').trim();
@@ -1068,9 +1176,10 @@
     if (['maxTier', 'activeHours'].includes(k)) v = Number(v);
     if (k === 'minLevel' || k === 'maxLevel') v = Math.min(100, Math.max(1, Math.round(v)));
     if (k === 'maxResults' || k === 'maxLookups') v = Math.max(1, Math.round(v));
+    if (k === 'hideSeenDays' || k === 'facRescanDays') v = Math.round(v);
     saveCfg({ [k]: v });
     if (k === 'dockIcon') applyDock();
-    if (k === 'sortBy' || k === 'hofCat' || k === 'lostMode' || k === 'maxTier') renderBody();
+    if (['sortBy', 'hofCat', 'lostMode', 'maxTier', 'untilFound'].includes(k)) renderBody();
   }
 
   // ───────────────────────── start ─────────────────────────
