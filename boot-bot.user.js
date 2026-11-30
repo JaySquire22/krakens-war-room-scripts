@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Boot Bot
 // @namespace    kraken.bootbot
-// @version      1.2.6
+// @version      1.2.7
 // @description  Daily faction member viability scan for Torn: activity, Donator status, Xanax use, ranked war respect and Private Island. Notifications plus a history log for analysis.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/*
@@ -28,7 +28,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.2.6';
+  const VERSION = '1.2.7';
   const PREFIX = 'bootbot_';
   const TAB_ID = Math.random().toString(36).slice(2);
   const API_GAP_MS = 1100;          // ~55 calls/min, leaves headroom for War Room on the same key
@@ -1096,6 +1096,17 @@
     makeDraggable(p, p.querySelector('#bb-head'), 'panelPos');
     p.addEventListener('click', onClick);
     p.addEventListener('change', onChange);
+    p.addEventListener('input', (e) => {
+      if (e.target.id !== 'bb-search') return;
+      query = e.target.value;
+      if (query.trim() && filter !== 'all') {
+        // search covers everyone, so switch to the full roster and keep typing where you were
+        filter = 'all'; render();
+        const inp = document.getElementById('bb-search');
+        if (inp) { inp.focus(); try { inp.setSelectionRange(query.length, query.length); } catch (err) { /* ignore */ } }
+      }
+      applySearch();
+    });
     render();
     loadStore().then(() => { if (panelOpen()) render(); refreshIcon(); });
   }
@@ -1118,6 +1129,27 @@
     else if (tab === 'log') body.innerHTML = renderLog(log);
     else body.innerHTML = renderSettings();
     body.scrollTop = keepScroll;
+    if (tab === 'report') applySearch();
+  }
+
+  // Member search: hides cards (and empty section headings) that don't match the name or ID typed
+  let query = '';
+  function applySearch() {
+    const body = document.getElementById('bb-body'); if (!body) return;
+    const q = query.trim().toLowerCase();
+    let shown = 0;
+    body.querySelectorAll('.bb-card').forEach((c) => {
+      const ok = !q || (c.dataset.s || '').includes(q);
+      c.style.display = ok ? '' : 'none';
+      if (ok) shown++;
+    });
+    body.querySelectorAll('.bb-sec').forEach((sec) => {
+      let n = sec.nextElementSibling, any = false;
+      while (n && !n.classList.contains('bb-sec')) { if (n.classList.contains('bb-card') && n.style.display !== 'none') { any = true; break; } n = n.nextElementSibling; }
+      sec.style.display = !q || any ? '' : 'none';
+    });
+    const cnt = document.getElementById('bb-search-n');
+    if (cnt) cnt.textContent = q ? shown + ' match' + (shown === 1 ? '' : 'es') : '';
   }
 
   function currentSnap(log) {
@@ -1180,7 +1212,7 @@
       r.f.map((c) => `<span class="bb-tag">${esc(reasonText(r, c))}</span>`).join('') +
       r.pd.map((c) => `<span class="bb-tag p">${c === 'X' ? (r.xo ? 'Xanax: overdosed — whole window excluded' : 'Xanax: baseline (needs tomorrow)') : c === 'P' ? 'PI: unknown' : 'Donator: unknown'}</span>`).join('') +
       (r.ex ? '<span class="bb-tag ok">Exempt</span>' : '') + (!r.f.length && !r.pd.length && !r.ex && !r.ul ? '<span class="bb-tag ok">Meets all ' + totOf(r) + '</span>' : '');
-    return `<div class="bb-card ${cls}" data-m="${r.id}"><div class="top">${rank ? `<span class="rk">#${rank}</span>` : ''}<span class="nm" data-m="${r.id}">${esc(r.n)}</span>
+    return `<div class="bb-card ${cls}" data-m="${r.id}" data-s="${esc((r.n || '').toLowerCase() + ' ' + r.id)}"><div class="top">${rank ? `<span class="rk">#${rank}</span>` : ''}<span class="nm" data-m="${r.id}">${esc(r.n)}</span>
       <a href="https://www.torn.com/profiles.php?XID=${r.id}" style="color:#8a93a3;font-size:11px">[${r.id}]</a>
       <span class="net">${rankBadge(r)}</span></div>
       <div class="bb-muted">Lv ${r.lv == null ? '?' : r.lv} • ${esc(r.p || '')} • ${r.dif == null ? '?' : fmtN(r.dif)} days in faction</div>${tags}
@@ -1212,6 +1244,9 @@
     h += `<div class="bb-muted" style="margin-bottom:6px">${esc(snap.fname)} • ${fmtDT(snap.ts)}${snap.manual ? ' (manual)' : ''}${isLatest ? '' : ' • <a href="#" data-a="latest" style="color:#e67e22">viewing old scan — show latest</a>'}</div>`;
     const box = (key, n, red) => `<div class="bb-box ${filter === key ? 'on' : ''} ${red && n ? 'red' : ''}" data-f="${key}"><b>${n}</b>${key === 'ul' ? 'Under ' + minLv : key === 'nw' ? 'Under ' + minDays + 'd' : FILTERS[key].label}</div>`;
     const cnt = (k) => main.filter(FILTERS[k].test).length;
+    h += `<div class="bb-row"><input id="bb-search" type="search" autocomplete="off" placeholder="🔍 Search member name or ID" value="${esc(query)}"
+      style="flex:1;background:#0d1015;color:#e6e6e6;border:1px solid #39424f;border-radius:6px;padding:8px;font-size:14px">
+      <span id="bb-search-n" class="bb-muted"></span></div>`;
     h += `<div class="bb-sum">${box('all', main.length)}${box('fl', cnt('fl'), 1)}${box('A', cnt('A'), 1)}${box('D', cnt('D'), 1)}
       ${box('X', cnt('X'), 1)}${box('W', cnt('W'), 1)}${box('P', cnt('P'), 1)}${box('pd', cnt('pd'))}</div>
       <div class="bb-sum" style="grid-template-columns:repeat(4,1fr);margin-top:-4px">${box('ul', under.length)}${minDays ? box('nw', fresh.length) : ''}</div>`;
