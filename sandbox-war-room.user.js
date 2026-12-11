@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.76
+// @version      1.99.77
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.76';
+  const SCRIPT_VERSION = '1.99.77';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -5333,17 +5333,25 @@ const __twsOuter = (() => {
       w.__twsNoChat = true;
       const Real = w.WebSocket;
       if (typeof Real !== 'function') return;
-      const Guard = function (url, protocols) {
-        if (/chat|centrifugo/i.test(String(url))) {
-          // a socket that never connects: Torn's hidden chat in this frame just stays offline
-          return { url: String(url), readyState: 3, bufferedAmount: 0, protocol: '', extensions: '', binaryType: 'blob',
-            send() {}, close() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } };
-        }
-        return protocols === undefined ? new Real(url) : new Real(url, protocols);
+      // Torn pages War Room loads (pop-outs, the blood bag page) only ever need to load and take one action,
+      // so they get no live connections at all. Torn's chat connects to Sendbird (no "chat" in the address),
+      // so the old name check let every one of these pages start a second chat session as you, which
+      // knocked out the chat on your own page until a refresh.
+      const Guard = function (url) {
+        // a socket that never connects: the chat (and live updates) in this frame just stay offline
+        return { url: String(url), readyState: 3, bufferedAmount: 0, protocol: '', extensions: '', binaryType: 'blob',
+          onopen: null, onclose: null, onerror: null, onmessage: null,
+          send() {}, close() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } };
       };
       Guard.prototype = Real.prototype;
       Guard.CONNECTING = 0; Guard.OPEN = 1; Guard.CLOSING = 2; Guard.CLOSED = 3;
       w.WebSocket = Guard;
+      // and no chat data written into the storage these pages share with your own page
+      try {
+        const ls = w.localStorage, real = ls.setItem.bind(ls);
+        ls.setItem = (k, val) => { if (/sendbird|chat/i.test(String(k))) return; real(k, val); };
+      } catch (e) { /* ignore */ }
+      try { if (w.BroadcastChannel) w.BroadcastChannel = function () { return { postMessage() {}, close() {}, addEventListener() {}, removeEventListener() {}, onmessage: null }; }; } catch (e) { /* ignore */ }
     } catch (e) { /* another site or no access: leave it */ }
   }
   // Every page a frame loads gets the guard, not just the first: if the page inside moves on (a link
