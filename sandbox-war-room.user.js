@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.73
+// @version      1.99.74
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.73';
+  const SCRIPT_VERSION = '1.99.74';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -749,6 +749,7 @@ const __twsOuter = (() => {
     { key: 'fixedTop', group: 'Panel & pages', label: 'Keep chain timers and tabs fixed at the top of the panel', hint: 'Off = they scroll away with the member list, like older versions.' },
     { key: 'perfMonitor', group: '\ud83d\udda5\ufe0f PC Mode', label: '\ud83d\udcc8 Performance monitor badge', hint: 'PC Mode only. Small badge bottom-left showing how much time War Room uses and how long the browser freezes; tap it for a report you can copy.' },
     { key: 'wideAtkLog', group: '\ud83d\udda5\ufe0f PC Mode', label: '\ud83d\udcdc Attacks log column', hint: 'PC Mode only. Your faction\u2019s attacks, newest first, with a Retal link on hits against you. Same data as Retal, so no extra API calls during a war.' },
+    { key: 'chatOnTop', group: 'Panel & pages', label: '\ud83d\udcac Torn chat opens on top of War Room', hint: 'An open chat box shows above the War Room panel. Off = the panel stays on top of chat.' },
     { key: 'hospBed', group: 'Panel & pages', label: '\ud83d\udecf In hospital: red header with a bed icon instead of the health banner', hint: 'Tap the bed for your health and time left. Off = the full health and timer banner in the title.', requires: 'hospBanner' },
     { key: 'hospBanner', group: 'Panel & pages', label: '\u271a Hospital banner: your health and hospital timer in the title while you\u2019re in hospital', hint: 'Stays up until you\u2019re out. One extra API call per roster refresh, only while you\u2019re in hospital.' },
     { key: 'startMinimized', group: 'Panel & pages', label: 'Start minimised in the top-left corner when a new Torn tab opens', hint: 'Once per tab / app start. After that the panel stays however you leave it while you move around Torn.' },
@@ -9352,6 +9353,7 @@ const __twsOuter = (() => {
     // Redrawing everything each second made the page, and other scripts watching it, lag.
     if (freedNow || perfTickCount % 15 === 0) safeRender(); else updateInPlace();
     try { lagTick(); } catch (e) { /* ignore */ }
+    try { document.documentElement.classList.toggle('tws-chat-top', featureOn('chatOnTop')); } catch (e) { /* ignore */ }
     try { marqueeScan(); } catch (e) { /* ignore */ }
     if (wideActive() && perfTickCount % 5 === 0) renderAtkLog();
   }
@@ -9404,6 +9406,9 @@ const __twsOuter = (() => {
     #tws-hflash.tws-hflash-hosp { background: #4a1e1e; border-color: #d94c4c; color: #ffd0d0; font-weight: bold; white-space: nowrap; font-size: 11px; padding: 3px 7px; max-width: 82%; }
     #tws-hflash.tws-hflash-hosp svg { margin: 0 5px 0 0; }
     #tws-hflash.tws-hflash-hosp svg:last-child { margin: 0 0 0 5px; }
+    /* Torn's chat: an open chat box (or the chat list / settings) shows above the War Room panel */
+    html.tws-chat-top #chatRoot:has([class*="chat-box___"], [class*="chat-app__panel"], [class*="chat-list"]) { z-index: 2147481500 !important; }
+    html.tws-chat-top #chatRoot [class*="chat-box___"], html.tws-chat-top #chatRoot [class*="chat-app__panel"], html.tws-chat-top #chatRoot [class*="chat-list"] { z-index: 2147481500 !important; }
     #tws-header.tws-h-hosp { background: #8b1a1a !important; border-bottom-color: #d94c4c !important; }
     #tws-hflash.tws-hflash-bed { background: transparent; border: none; padding: 0 4px; line-height: 0; cursor: pointer; }
     #tws-hflash.tws-hflash-bed svg { margin: 0; vertical-align: middle; }
