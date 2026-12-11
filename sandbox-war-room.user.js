@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.82
+// @version      1.99.83
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.82';
+  const SCRIPT_VERSION = '1.99.83';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -8049,6 +8049,36 @@ const __twsOuter = (() => {
     if (Date.now() - actTapAt < 600) return; // the same tap arriving twice
     actTapAt = Date.now();
     try { openActChart(); } catch (err) { showToast('\ud83d\udcca Chart error: ' + (err && err.message ? err.message : err), { error: true, duration: 9000 }); }
+  }
+  // Sandbox tap tracer: when a tap lands where the activity line is, list what the finger actually hit
+  // (and in what order the tap's events arrived), so a hidden layer catching taps can be named.
+  if (IS_SBX_BUILD && !IN_POPOUT_FRAME) {
+    let trace = null;
+    const desc = (el) => {
+      if (!el || !el.tagName) return String(el);
+      const c0 = (typeof el.className === 'string' ? el.className : '').split(/\s+/).filter(Boolean)[0] || '';
+      const inPanel = el.closest && el.closest('#tws-panel') ? 'WR' : 'NOT-WR';
+      return `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${c0 ? '.' + c0 : ''}[${inPanel}${el.closest && el.closest('[data-act-chart]') ? ',line' : ''}]`;
+    };
+    const onEv = (e) => {
+      const line = document.querySelector('[data-act-chart]') || Array.from(document.querySelectorAll('#tws-static > div')).find((d) => /Usually online/.test(d.textContent || ''));
+      const pt = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
+      if (!trace) {
+        if (!line || (e.type !== 'pointerdown' && e.type !== 'touchstart')) return;
+        const r = line.getBoundingClientRect();
+        if (!(pt.clientX >= r.left && pt.clientX <= r.right && pt.clientY >= r.top - 4 && pt.clientY <= r.bottom + 4)) return;
+        const top = document.elementFromPoint(pt.clientX, pt.clientY);
+        trace = { at: Date.now(), ev: [], marked: line.hasAttribute('data-act-chart'), chartOn: featureOn('activityChart'), top: desc(top), stack: (document.elementsFromPoint ? document.elementsFromPoint(pt.clientX, pt.clientY) : []).slice(0, 4).map(desc).join(' > '), lifted: chatLifted.length };
+        setTimeout(() => {
+          const t = trace; trace = null;
+          const txt = `TAP TRACE ${SCRIPT_VERSION}: marked=${t.marked} chartOn=${t.chartOn} | top=${t.top} | stack=${t.stack} | chat lifted=${t.lifted} | events=${t.ev.join(', ')}`;
+          try { if (typeof GM_setClipboard === 'function') GM_setClipboard(txt, 'text'); } catch (e2) { /* ignore */ }
+          showToast('\ud83d\udd0e ' + txt + ' (copied: paste it to Claude)', { duration: 15000 });
+        }, 900);
+      }
+      if (trace) trace.ev.push(`${e.type}${e.defaultPrevented ? '(blocked)' : ''}`);
+    };
+    ['pointerdown', 'touchstart', 'pointerup', 'touchend', 'pointercancel', 'touchcancel', 'click'].forEach((t) => window.addEventListener(t, onEv, { capture: true, passive: true }));
   }
   let actDown = null;
   document.addEventListener('pointerdown', (e) => { actDown = (e.target && e.target.closest && e.target.closest('[data-act-chart]')) ? { x: e.clientX, y: e.clientY } : null; }, true);
