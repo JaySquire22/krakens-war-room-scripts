@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.80
+// @version      1.99.81
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.80';
+  const SCRIPT_VERSION = '1.99.81';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -776,6 +776,7 @@ const __twsOuter = (() => {
     { key: 'travelFlags', group: 'Roster display', label: 'Country flags: travelling, abroad, or in an overseas hospital', hint: 'Shown next to the status / hospital timer.' },
     { key: 'travelTimers', group: 'Roster display', label: '✈ Estimated landing timers for travellers', hint: 'Assumes Airstrip unless the player\u2019s usual method has been learned from a past flight. Tap a travel timer to see every method, and tap a method to make it that member\u2019s default.' },
     { key: 'travelShared', group: 'Roster display', label: '✈ Shared travel tracking (Kraken server)', hint: 'During a war the server watches the enemy roster once a minute, so take-offs are caught even when nobody has the panel open. Only the enemy faction ID and your player ID are sent.', requires: 'travelTimers' },
+    { key: 'activityChart', group: 'Roster display', label: '\ud83d\udcca Tap the activity line for an hour-by-hour chart', hint: 'A colour-coded chart of how many enemies are usually online each hour (TCT), with their quietest and busiest hours.', requires: 'activityHistory' },
     { key: 'activityHistory', group: 'Roster display', label: '\ud83d\udcca Activity history (Kraken server)', hint: 'Above the enemy list: how many of them are usually online at this hour, and the quietest hours to hit them. Learned by the Kraken server over time; only the enemy faction ID and your player ID are sent.' },
     { key: 'ffStats', group: 'Roster display', label: 'Estimated battle stats (FFScouter or BSP)', hint: 'Off also stops the FFScouter / BSP requests. Pick which one in the main Settings tab. Stats are cached so they stay on screen.' },
     { key: 'tsSpies', group: 'Roster display', label: '\ud83d\udd75 TornStats spies: real battle stats instead of estimates', hint: 'Needs your TornStats key in General. Uses the spies your faction has shared on TornStats (spies up to 60 days old replace the estimate; older ones are still shown with their age). Kept on this device only \u2013 never sent to the Kraken server.' },
@@ -7980,6 +7981,65 @@ const __twsOuter = (() => {
       activityBusy = false;
     }
   }
+  // ---- hour-by-hour chart (tap the activity line) ----
+  let actChartData = null;
+  // quiet (green, a good time to hit them) -> busy (red)
+  function actColour(t) {
+    const stops = [[0, [46, 160, 67]], [0.5, [230, 176, 34]], [1, [214, 48, 49]]];
+    let i = 0; while (i < stops.length - 2 && t > stops[i + 1][0]) i++;
+    const [t0, c0] = stops[i], [t1, c1] = stops[i + 1];
+    const k = Math.max(0, Math.min(1, (t - t0) / (t1 - t0)));
+    return `rgb(${c0.map((v, j) => Math.round(v + (c1[j] - v) * k)).join(',')})`;
+  }
+  function actChartHtml() {
+    const d = actChartData; if (!d) return '';
+    const v = d.vals, max = Math.max(...v, 0.01), min = Math.min(...v);
+    const nowH = new Date().getUTCHours();
+    const pad = (h) => String((h + 24) % 24).padStart(2, '0');
+    const win = (h) => v[h % 24] + v[(h + 1) % 24] + v[(h + 2) % 24];
+    let q = 0, b = 0;
+    for (let h = 1; h < 24; h++) { if (win(h) < win(q)) q = h; if (win(h) > win(b)) b = h; }
+    const W = 340, H = 170, L = 26, T = 8, bw = (W - L - 4) / 24, ch = H - T - 22;
+    let bars = '';
+    for (let h = 0; h < 24; h++) {
+      const t = max > min ? (v[h] - min) / (max - min) : 0;
+      const bh = Math.max(2, (v[h] / max) * ch);
+      const x = L + h * bw, y = T + ch - bh;
+      bars += `<rect x="${(x + 1).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${actColour(t)}"${h === nowH ? ' stroke="#fff" stroke-width="1.5"' : ''}><title>${pad(h)}:00 TCT: ~${Math.round(v[h])} online</title></rect>`;
+      bars += `<text x="${(x + bw / 2).toFixed(1)}" y="${(y - 2).toFixed(1)}" text-anchor="middle" font-size="7" fill="#ccc">${Math.round(v[h])}</text>`;
+      if (h % 3 === 0) bars += `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="#aaa">${pad(h)}</text>`;
+    }
+    const grid = [0.5, 1].map((f) => { const y = T + ch - f * ch; return `<line x1="${L}" x2="${W - 4}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#333"/><text x="${L - 4}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="#888">${Math.round(max * f)}</text>`; }).join('');
+    const nowMark = `<text x="${(L + nowH * bw + bw / 2).toFixed(1)}" y="${H}" text-anchor="middle" font-size="7" fill="#fff">now</text>`;
+    const order = v.map((x, h) => [h, x]).sort((a, c) => a[1] - c[1]);
+    const li = (arr) => arr.map(([h, x]) => `<span class="tws-act-pill" style="background:${actColour(max > min ? (x - min) / (max - min) : 0)}">${pad(h)}:00 ~${Math.round(x)}</span>`).join(' ');
+    return `<div class="tws-act-box">
+      <div class="tws-act-head"><b>\ud83d\udcca Enemy activity by hour (TCT)</b><span class="tws-act-x" data-act-close="1">\u2715</span></div>
+      <div class="tws-act-sub">Usual number of their ${d.n} members online each hour, from readings since the match was drawn. Now: ${pad(nowH)}:00 TCT (outlined).</div>
+      <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Enemy members usually online by hour">${grid}${bars}${nowMark}</svg>
+      <div class="tws-act-key"><span style="background:${actColour(0)}"></span>Quiet: good time to hit <span style="background:${actColour(0.5)}"></span>Middling <span style="background:${actColour(1)}"></span>Busy</div>
+      <div class="tws-act-row"><b>\ud83d\udfe2 Quietest 3 hours:</b> ${pad(q)}:00\u2013${pad(q + 3)}:00 TCT (~${Math.round(win(q) / 3)} on)</div>
+      <div class="tws-act-row"><b>\ud83d\udd34 Busiest 3 hours:</b> ${pad(b)}:00\u2013${pad(b + 3)}:00 TCT (~${Math.round(win(b) / 3)} on)</div>
+      <div class="tws-act-row"><b>Quietest hours:</b> ${li(order.slice(0, 5))}</div>
+      <div class="tws-act-row"><b>Busiest hours:</b> ${li(order.slice(-5).reverse())}</div>
+    </div>`;
+  }
+  function openActChart() {
+    const h = actChartHtml(); if (!h) return;
+    let ov = document.getElementById('tws-actcard');
+    if (!ov) {
+      ov = document.createElement('div'); ov.id = 'tws-actcard';
+      ov.addEventListener('click', (e) => { if (e.target === ov || (e.target.closest && e.target.closest('[data-act-close]'))) ov.remove(); });
+      document.body.appendChild(ov);
+    }
+    ov.innerHTML = h;
+  }
+  document.addEventListener('click', (e) => {
+    const el = e.target && e.target.closest && e.target.closest('[data-act-chart]');
+    if (!el || !featureOn('activityChart')) return;
+    e.preventDefault(); e.stopPropagation();
+    openActChart();
+  }, true);
   // Expected number of enemies online for each TCT hour, and the quietest
   // 3-hour window. Needs a few days of history before it says anything.
   function activityStripHtml(members) {
@@ -8006,7 +8066,9 @@ const __twsOuter = (() => {
     }
     const nowH = new Date().getUTCHours();
     const pad = (h) => String(h % 24).padStart(2, '0');
-    return `<div style="color:#bbb;font-size:11px;margin:4px 0 6px;text-align:center;">\ud83d\udcca Usually online now: <b>~${Math.round(exp[nowH] * scale)}</b> of ${members.length} \u00b7 Quietest: <b>${pad(best)}:00\u2013${pad(best + 3)}:00 TCT</b> (~${Math.round((bestSum / 3) * scale)} on)<div style="color:#888;font-size:10px;margin-top:1px;">From readings taken since the match was drawn</div></div>`;
+    actChartData = { vals: exp.map((x) => x * scale), n: members.length };
+    const tap = featureOn('activityChart');
+    return `<div${tap ? ' data-act-chart="1"' : ''} style="color:#bbb;font-size:11px;margin:4px 0 6px;text-align:center;${tap ? 'cursor:pointer;' : ''}">\ud83d\udcca Usually online now: <b>~${Math.round(exp[nowH] * scale)}</b> of ${members.length} \u00b7 Quietest: <b>${pad(best)}:00\u2013${pad(best + 3)}:00 TCT</b> (~${Math.round((bestSum / 3) * scale)} on)<div style="color:#888;font-size:10px;margin-top:1px;">From readings taken since the match was drawn${tap ? ' \u00b7 <u>tap for the hour-by-hour chart</u>' : ''}</div></div>`;
   }
 
   // ---------------------------------------------------------------------
@@ -8355,6 +8417,15 @@ const __twsOuter = (() => {
     const st = document.createElement('style');
     st.id = 'tws-sc-css';
     st.textContent = `
+      #tws-actcard{position:fixed;inset:0;z-index:2147481102;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;}
+      #tws-actcard .tws-act-box{background:#1c1c1c;border:1px solid #444;border-radius:10px;padding:12px;width:100%;max-width:420px;max-height:90vh;overflow:auto;color:#ddd;font:12px Arial,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.6);}
+      #tws-actcard .tws-act-head{display:flex;justify-content:space-between;align-items:center;font-size:14px;margin-bottom:4px;}
+      #tws-actcard .tws-act-x{cursor:pointer;padding:2px 8px;color:#aaa;font-size:16px;}
+      #tws-actcard .tws-act-sub{color:#999;font-size:11px;margin-bottom:6px;}
+      #tws-actcard .tws-act-key{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;color:#aaa;font-size:11px;margin:4px 0 8px;}
+      #tws-actcard .tws-act-key span{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:3px;vertical-align:-1px;}
+      #tws-actcard .tws-act-row{margin:5px 0;line-height:1.8;}
+      #tws-actcard .tws-act-pill{display:inline-block;padding:0 6px;border-radius:9px;color:#111;font-weight:bold;font-size:11px;line-height:17px;margin:1px 0;}
       #tws-statcard{position:fixed;inset:0;z-index:2147481102;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;}
       #tws-statcard .tws-sc-card{width:min(360px,100%);max-height:88vh;overflow:auto;background:#1b1426;color:#ddd;border:1px solid #6b3fa0;border-radius:10px;padding:10px 12px;font:13px/1.4 Arial,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.6);}
       #tws-statcard .tws-sc-head{display:flex;justify-content:space-between;gap:8px;margin-bottom:6px;color:#fff;}
