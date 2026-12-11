@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.72
+// @version      1.99.73
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.72';
+  const SCRIPT_VERSION = '1.99.73';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -749,6 +749,7 @@ const __twsOuter = (() => {
     { key: 'fixedTop', group: 'Panel & pages', label: 'Keep chain timers and tabs fixed at the top of the panel', hint: 'Off = they scroll away with the member list, like older versions.' },
     { key: 'perfMonitor', group: '\ud83d\udda5\ufe0f PC Mode', label: '\ud83d\udcc8 Performance monitor badge', hint: 'PC Mode only. Small badge bottom-left showing how much time War Room uses and how long the browser freezes; tap it for a report you can copy.' },
     { key: 'wideAtkLog', group: '\ud83d\udda5\ufe0f PC Mode', label: '\ud83d\udcdc Attacks log column', hint: 'PC Mode only. Your faction\u2019s attacks, newest first, with a Retal link on hits against you. Same data as Retal, so no extra API calls during a war.' },
+    { key: 'hospBed', group: 'Panel & pages', label: '\ud83d\udecf In hospital: red header with a bed icon instead of the health banner', hint: 'Tap the bed for your health and time left. Off = the full health and timer banner in the title.', requires: 'hospBanner' },
     { key: 'hospBanner', group: 'Panel & pages', label: '\u271a Hospital banner: your health and hospital timer in the title while you\u2019re in hospital', hint: 'Stays up until you\u2019re out. One extra API call per roster refresh, only while you\u2019re in hospital.' },
     { key: 'startMinimized', group: 'Panel & pages', label: 'Start minimised in the top-left corner when a new Torn tab opens', hint: 'Once per tab / app start. After that the panel stays however you leave it while you move around Torn.' },
     { key: 'miniLogo', group: 'Panel & pages', label: 'Minimised panel shows the Kraken logo icon', hint: 'Off = the minimised panel is the plain title bar.' },
@@ -6440,6 +6441,7 @@ const __twsOuter = (() => {
   // Red circle with a white cross, used in the health / hospital banner.
   // Red cross on a white rounded square with a dark outline, shown instead of the word Hospital on hospital timers
   const HOSP_ICON = '<svg class="tws-hosp-ico" viewBox="0 0 20 20" width="15" height="15" aria-label="Hospital" role="img"><rect x="0.75" y="0.75" width="18.5" height="18.5" rx="4" ry="4" fill="#fff" stroke="#333" stroke-width="1.5"/><rect x="8.1" y="3.25" width="3.8" height="13.5" fill="#ff0000"/><rect x="3.25" y="8.1" width="13.5" height="3.8" fill="#ff0000"/></svg>';
+  const BED_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-label="In hospital" role="img"><path fill="#fff" d="M3 6h2v7h6V8h8a3 3 0 0 1 3 3v8h-2v-3H5v3H3z"/><circle cx="8" cy="10.2" r="2" fill="#fff"/></svg>';
   const MED_ICON = '<svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><rect x="0" y="0" width="20" height="20" rx="5" ry="5" fill="#fff"/><circle cx="10" cy="10" r="7.5" fill="#e02424"/><rect x="8.7" y="5.5" width="2.6" height="9" fill="#fff"/><rect x="5.5" y="8.7" width="9" height="2.6" fill="#fff"/></svg>';
 
   // ---------------------------------------------------------------------
@@ -6557,7 +6559,14 @@ const __twsOuter = (() => {
     if (!flashOn) headerFlash = null;
     let html = null;
     let cls = '';
-    if (hospActive()) {
+    const bedMode = hospActive() && featureOn('hospBed');
+    const hdr = panel.querySelector('#tws-header');
+    if (hdr) hdr.classList.toggle('tws-h-hosp', bedMode);
+    if (bedMode) {
+      // In hospital: the header bar turns red and a bed shows; tap the bed for health and time left
+      html = BED_ICON;
+      cls = 'tws-hflash-bed';
+    } else if (hospActive()) {
       const left = Math.max(0, Math.round(ownHosp.until - nowMs() / 1000));
       const l = ownHosp.life;
       html = `${MED_ICON}${l && l.max ? `Health ${Math.round((l.cur / l.max) * 100)}% (${l.cur}/${l.max}) ` : ''}In Hospital ${fmtDuration(left)}${MED_ICON}`;
@@ -6575,11 +6584,20 @@ const __twsOuter = (() => {
       }
     }
     // PC Mode has room for both: keep the title (and enemy name) beside the banner.
-    const hideTitle = on && !pcMode();
+    const hideTitle = on && !pcMode() && !bedMode;
     if (t) t.style.display = hideTitle ? 'none' : '';
     if (en) en.style.display = hideTitle ? 'none' : '';
   }
 
+  // tap the bed: health and time left in hospital
+  document.addEventListener('click', (e) => {
+    const b = e.target && e.target.closest && e.target.closest('#tws-hflash.tws-hflash-bed');
+    if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    const left = Math.max(0, Math.round(ownHosp.until - nowMs() / 1000));
+    const l = ownHosp.life;
+    showToast(`\ud83d\udecf In hospital for ${fmtDuration(left)}${l && l.max ? ` \u00b7 ${lifeText(l)}` : ''}`, { duration: 5000, warn: true });
+  }, true);
   function flashHeaderHealth(pct, cur, max) {
     ownHosp.life = { cur, max }; // the hospital banner picks this up straight away
     const text = lifeText({ cur, max });
@@ -9386,6 +9404,9 @@ const __twsOuter = (() => {
     #tws-hflash.tws-hflash-hosp { background: #4a1e1e; border-color: #d94c4c; color: #ffd0d0; font-weight: bold; white-space: nowrap; font-size: 11px; padding: 3px 7px; max-width: 82%; }
     #tws-hflash.tws-hflash-hosp svg { margin: 0 5px 0 0; }
     #tws-hflash.tws-hflash-hosp svg:last-child { margin: 0 0 0 5px; }
+    #tws-header.tws-h-hosp { background: #8b1a1a !important; border-bottom-color: #d94c4c !important; }
+    #tws-hflash.tws-hflash-bed { background: transparent; border: none; padding: 0 4px; line-height: 0; cursor: pointer; }
+    #tws-hflash.tws-hflash-bed svg { margin: 0; vertical-align: middle; }
     #tws-hflash.tws-hflash-out { background: #1e4620; border-color: #2e7d32; color: #a8fca8; font-weight: bold; font-size: 11px; max-width: 82%; }
     #tws-hflash.tws-hflash-low { background: #4a3d1e; border-color: #e0a030; color: #ffd27c; font-weight: bold; animation: tws-flash 1s infinite; }
 
