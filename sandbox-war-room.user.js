@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.81
+// @version      1.99.82
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.81';
+  const SCRIPT_VERSION = '1.99.82';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -8025,21 +8025,40 @@ const __twsOuter = (() => {
     </div>`;
   }
   function openActChart() {
-    const h = actChartHtml(); if (!h) return;
+    if (!featureOn('activityChart')) { showToast('\ud83d\udcca The activity chart is switched off (\u2699 Advanced \u2192 Roster display).', { warn: true }); return; }
+    const h = actChartHtml();
+    if (!h) { showToast('\ud83d\udcca No activity readings for this faction yet.', { warn: true }); return; }
     let ov = document.getElementById('tws-actcard');
     if (!ov) {
       ov = document.createElement('div'); ov.id = 'tws-actcard';
-      ov.addEventListener('click', (e) => { if (e.target === ov || (e.target.closest && e.target.closest('[data-act-close]'))) ov.remove(); });
+      ov.addEventListener('click', (e) => {
+        if (Date.now() - (ov.__openedAt || 0) < 500) return; // the tap that opened it
+        if (e.target === ov || (e.target.closest && e.target.closest('[data-act-close]'))) ov.remove();
+      });
       document.body.appendChild(ov);
     }
     ov.innerHTML = h;
+    ov.__openedAt = Date.now();
   }
-  document.addEventListener('click', (e) => {
+  // Opened on the tap's click, or on the finger lifting if the click never arrives (seen in Torn PDA)
+  let actTapAt = 0;
+  function actTap(e) {
     const el = e.target && e.target.closest && e.target.closest('[data-act-chart]');
-    if (!el || !featureOn('activityChart')) return;
+    if (!el) return;
     e.preventDefault(); e.stopPropagation();
-    openActChart();
+    if (Date.now() - actTapAt < 600) return; // the same tap arriving twice
+    actTapAt = Date.now();
+    try { openActChart(); } catch (err) { showToast('\ud83d\udcca Chart error: ' + (err && err.message ? err.message : err), { error: true, duration: 9000 }); }
+  }
+  let actDown = null;
+  document.addEventListener('pointerdown', (e) => { actDown = (e.target && e.target.closest && e.target.closest('[data-act-chart]')) ? { x: e.clientX, y: e.clientY } : null; }, true);
+  document.addEventListener('pointerup', (e) => {
+    if (!actDown) return;
+    const moved = Math.abs(e.clientX - actDown.x) + Math.abs(e.clientY - actDown.y) > 12; // a scroll, not a tap
+    actDown = null;
+    if (!moved) actTap(e);
   }, true);
+  document.addEventListener('click', actTap, true);
   // Expected number of enemies online for each TCT hour, and the quietest
   // 3-hour window. Needs a few days of history before it says anything.
   function activityStripHtml(members) {
