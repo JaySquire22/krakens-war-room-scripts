@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.75
+// @version      1.99.76
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.75';
+  const SCRIPT_VERSION = '1.99.76';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -3811,7 +3811,7 @@ const __twsOuter = (() => {
     document.querySelectorAll('.tws-ki-enemy-weapons-layer,.tws-ki-armour-dot,.tws-ki-tempwarn-attack,.tws-ki-temp-mark,.tws-ki-temp-tab').forEach((n) => n.remove());
     document.querySelectorAll('.tws-ki-temp-bad,.tws-ki-temp-warn').forEach((n) => n.classList.remove('tws-ki-temp-bad', 'tws-ki-temp-warn'));
     document.querySelectorAll('.tws-ki-attack-avatar-host').forEach((n) => n.classList.remove('tws-ki-attack-avatar-host'));
-    document.documentElement.classList.toggle('tws-ki-loadout-revealed', kiPageDetails().type === 'attack' && !!(featureOn('kiShowIntel') && kiState.latest));
+    document.documentElement.classList.toggle('kwr-ki-loadout-revealed', kiPageDetails().type === 'attack' && !!(featureOn('kiShowIntel') && kiState.latest));
     if (kiPageDetails().type !== 'attack' || !featureOn('kiShowIntel') || !kiState.latest || !kiState.latest.items) {
       kiHideArmourBox();
       return;
@@ -4119,8 +4119,8 @@ const __twsOuter = (() => {
     if (s2 < 86400) return `${Math.round(s2 / 3600)}h ago`;
     return `${Math.round(s2 / 86400)}d ago`;
   }
-  const KI_CLEAR_CSS = "html.tws-ki-loadout-revealed [class*='modal'][class*='defender'] { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: transparent !important; }"
-    + " html.tws-ki-loadout-revealed .tws-ki-attack-avatar-host img, html.tws-ki-loadout-revealed .tws-ki-attack-avatar-host [class*='avatar'], html.tws-ki-loadout-revealed .tws-ki-attack-avatar-host [class*='defender'] { filter: none !important; opacity: 1 !important; }";
+  const KI_CLEAR_CSS = "html.kwr-ki-loadout-revealed [class*='modal'][class*='defender'] { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; background: transparent !important; }"
+    + " html.kwr-ki-loadout-revealed .tws-ki-attack-avatar-host img, html.kwr-ki-loadout-revealed .tws-ki-attack-avatar-host [class*='avatar'], html.kwr-ki-loadout-revealed .tws-ki-attack-avatar-host [class*='defender'] { filter: none !important; opacity: 1 !important; }";
   function kiClearAvatarIn(doc, on) {
     if (!doc || !doc.documentElement) return;
     if (!doc.getElementById('tws-ki-clear-css')) {
@@ -4129,7 +4129,7 @@ const __twsOuter = (() => {
       st.textContent = KI_CLEAR_CSS;
       (doc.head || doc.documentElement).appendChild(st);
     }
-    doc.documentElement.classList.toggle('tws-ki-loadout-revealed', !!on);
+    doc.documentElement.classList.toggle('kwr-ki-loadout-revealed', !!on);
     if (!on) return;
     const dm = doc.querySelector("[class*='modal'][class*='defender']");
     const area = dm ? (dm.closest("[class*='playerArea']") || dm.parentElement)
@@ -9373,7 +9373,7 @@ const __twsOuter = (() => {
     // Redrawing everything each second made the page, and other scripts watching it, lag.
     if (freedNow || perfTickCount % 15 === 0) safeRender(); else updateInPlace();
     try { lagTick(); } catch (e) { /* ignore */ }
-    try { document.documentElement.classList.toggle('tws-chat-top', featureOn('chatOnTop')); } catch (e) { /* ignore */ }
+    try { document.documentElement.classList.toggle('kwr-chat-top', featureOn('chatOnTop')); } catch (e) { /* ignore */ }
     try { marqueeScan(); } catch (e) { /* ignore */ }
     if (wideActive() && perfTickCount % 5 === 0) renderAtkLog();
   }
@@ -9427,8 +9427,8 @@ const __twsOuter = (() => {
     #tws-hflash.tws-hflash-hosp svg { margin: 0 5px 0 0; }
     #tws-hflash.tws-hflash-hosp svg:last-child { margin: 0 0 0 5px; }
     /* Torn's chat: an open chat box (or the chat list / settings) shows above the War Room panel */
-    html.tws-chat-top #chatRoot:has([class*="chat-box___"], [class*="chat-app__panel"], [class*="chat-list"]) { z-index: 2147481500 !important; }
-    html.tws-chat-top #chatRoot [class*="chat-box___"], html.tws-chat-top #chatRoot [class*="chat-app__panel"], html.tws-chat-top #chatRoot [class*="chat-list"] { z-index: 2147481500 !important; }
+    html.kwr-chat-top #chatRoot:has([class*="chat-box___"], [class*="chat-app__panel"], [class*="chat-list"]) { z-index: 2147481500 !important; }
+    html.kwr-chat-top #chatRoot [class*="chat-box___"], html.kwr-chat-top #chatRoot [class*="chat-app__panel"], html.kwr-chat-top #chatRoot [class*="chat-list"] { z-index: 2147481500 !important; }
     #tws-header.tws-h-hosp { background: #8b1a1a !important; border-bottom-color: #d94c4c !important; }
     #tws-hflash.tws-hflash-bed { background: transparent; border: none; padding: 0 4px; line-height: 0; cursor: pointer; }
     #tws-hflash.tws-hflash-bed svg { margin: 0; vertical-align: middle; }
@@ -10355,14 +10355,14 @@ const __twsOuter = (() => {
       pointer-events: auto;
       cursor: pointer;
     }
-    html.tws-ki-loadout-revealed [class*='modal'][class*='defender'] {
+    html.kwr-ki-loadout-revealed [class*='modal'][class*='defender'] {
       backdrop-filter: none !important;
       -webkit-backdrop-filter: none !important;
       background: transparent !important;
     }
-    html.tws-ki-loadout-revealed .tws-ki-attack-avatar-host img,
-    html.tws-ki-loadout-revealed .tws-ki-attack-avatar-host [class*='avatar'],
-    html.tws-ki-loadout-revealed .tws-ki-attack-avatar-host [class*='defender'] {
+    html.kwr-ki-loadout-revealed .tws-ki-attack-avatar-host img,
+    html.kwr-ki-loadout-revealed .tws-ki-attack-avatar-host [class*='avatar'],
+    html.kwr-ki-loadout-revealed .tws-ki-attack-avatar-host [class*='defender'] {
       filter: none !important;
       opacity: 1 !important;
     }
@@ -11674,12 +11674,30 @@ const __twsOuter = (() => {
         }
       }
       if (left + size > rightEdge - 6) { miniDockBlocked = true; continue; } // another add-on is using the gap
-      return { left, top, size };
+      return { left, top, size, logo, lt: r.top, ll: r.left };
     }
     return null;
   }
   let miniDockWas = false;
   let miniDockInit = false;
+  // The last good spot, kept while Torn's logo is still on the page: one check that comes up empty
+  // (Torn redrawing its header, a news line or tooltip passing over the gap) no longer pops the icon
+  // out of the bar. It moves with the logo if the bar moves.
+  let lastDockSpot = null;
+  let dockBlockedRuns = 0;
+  function stickyDockSpot() {
+    const d = lastDockSpot;
+    if (!d || !d.logo) return null;
+    if (!d.logo.isConnected) {
+      // Torn swapped its header for a new copy: hold the spot for a few checks while the new one appears
+      d.gone = (d.gone || 0) + 1;
+      return d.gone <= 4 ? { left: d.left, top: d.top, size: d.size } : null;
+    }
+    const r = d.logo.getBoundingClientRect();
+    if (!r.width || !r.height) return null; // logo hidden
+    if (r.bottom < 0 || r.top > 400) return null; // header scrolled away
+    return { left: d.left + (r.left - d.ll), top: d.top + (r.top - d.lt), size: d.size };
+  }
   function applyMiniDock() {
     if (!panel || IN_POPOUT_FRAME) return;
     if (!miniDockInit) {
@@ -11691,7 +11709,15 @@ const __twsOuter = (() => {
       }, { passive: true });
       setInterval(() => { if (panel.classList.contains('tws-mini') || miniDockWas) applyMiniDock(); }, 700);
     }
-    const spot = (panel.classList.contains('tws-mini') && miniDockOn()) ? tornHeaderDockSpot() : null;
+    const wantDock = panel.classList.contains('tws-mini') && miniDockOn();
+    let spot = wantDock ? tornHeaderDockSpot() : null;
+    if (spot) { lastDockSpot = spot; dockBlockedRuns = 0; }
+    else if (wantDock) {
+      // something in the gap: only give the spot up if it's still there after ~4 seconds (another add-on's icon)
+      dockBlockedRuns = miniDockBlocked ? dockBlockedRuns + 1 : 0;
+      if (dockBlockedRuns < 6) { spot = stickyDockSpot(); if (spot) miniDockBlocked = false; }
+    }
+    if (!wantDock) lastDockSpot = null;
     panel.classList.toggle('tws-mini-dock', !!spot);
     if (!spot && miniDockBlocked && !miniDockBlockedToast) {
       miniDockBlockedToast = true;
@@ -13254,7 +13280,7 @@ const __twsOuter = (() => {
     }
     return out;
   }
-  const PROFILE_ATK_CSS = 'html.tws-profile-atk-on .tws-atk-unlocked, html.tws-profile-atk-on .tws-atk-unlocked * { pointer-events: auto !important; cursor: pointer !important; opacity: 1 !important; filter: none !important; }'
+  const PROFILE_ATK_CSS = 'html.kwr-profile-atk-on .tws-atk-unlocked, html.kwr-profile-atk-on .tws-atk-unlocked * { pointer-events: auto !important; cursor: pointer !important; opacity: 1 !important; filter: none !important; }'
     + ' #tws-profile-atk { position: fixed; right: 10px; bottom: 90px; z-index: 2147483000; background: #b3261e; color: #fff; font: bold 14px Arial, sans-serif; padding: 10px 14px; border-radius: 8px; text-decoration: none; box-shadow: 0 2px 8px rgba(0,0,0,.5); }';
   function profileAtkTick(win) {
     const doc = win.document;
@@ -13281,7 +13307,7 @@ const __twsOuter = (() => {
       (doc.head || doc.documentElement).appendChild(st);
     }
     const on = featureOn('profileAttack');
-    doc.documentElement.classList.toggle('tws-profile-atk-on', on);
+    doc.documentElement.classList.toggle('kwr-profile-atk-on', on);
     const btns = on ? profileAttackButtons(doc) : [];
     btns.forEach((b) => {
       b.classList.add('tws-atk-unlocked');
