@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.79
+// @version      1.99.80
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.79';
+  const SCRIPT_VERSION = '1.99.80';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -5367,6 +5367,53 @@ const __twsOuter = (() => {
       el.style.setProperty('z-index', CHAT_TOP_Z, 'important');
     });
     chatLifted = want;
+  }
+  // Sandbox helper: a description of how Torn's chat is built on this device (tags, ids, class names,
+  // sizes, layers; no messages or names), copied to paste to Claude.
+  function chatLayoutScan() {
+    const L = [`Chat layout ${SCRIPT_VERSION} ${location.pathname}${location.search.slice(0, 40)} screen=${window.innerWidth}x${window.innerHeight} pda=${IS_PDA}`];
+    const d = (el) => {
+      const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+      const cls = (typeof el.className === 'string' ? el.className : '').split(/\s+/).filter(Boolean).slice(0, 3).join('.');
+      return `${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${cls ? '.' + cls : ''} [${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}] pos=${cs.position} z=${cs.zIndex}${el.style.zIndex ? '(inline ' + el.style.zIndex + ')' : ''} bg=${cs.backgroundColor}${el.shadowRoot ? ' SHADOW' : ''}${cs.display === 'none' ? ' HIDDEN' : ''}`;
+    };
+    const panelEl = document.getElementById('tws-panel');
+    L.push('panel: ' + (panelEl ? d(panelEl) : '-'));
+    const root = document.getElementById('chatRoot');
+    L.push('chatRoot: ' + (root ? d(root) : 'NONE'));
+    if (root) {
+      let n = 0;
+      const walk = (el, dep) => {
+        if (n > 70 || dep > 7) return;
+        for (const c of el.children) {
+          const r = c.getBoundingClientRect();
+          if (!r.width && !r.height && dep > 2) continue;
+          L.push('  '.repeat(dep) + d(c)); n++;
+          if (r.width >= 60 || dep < 3) walk(c, dep + 1);
+        }
+      };
+      walk(root, 1);
+      L.push('chatRoot is inside:');
+      for (let a = root.parentElement; a && a !== document.documentElement; a = a.parentElement) L.push('  ' + d(a));
+    }
+    L.push('page layers (body children):');
+    for (const c of document.body.children) {
+      if (c.id && c.id.indexOf('tws-') === 0) continue;
+      const r = c.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      L.push('  ' + d(c));
+    }
+    L.push('what is under each point (top first, War Room skipped):');
+    [[0.5, 0.5], [0.5, 0.3], [0.5, 0.7], [0.2, 0.5], [0.8, 0.5], [0.8, 0.85]].forEach(([fx, fy]) => {
+      const x = window.innerWidth * fx, y = window.innerHeight * fy;
+      const st = (document.elementsFromPoint ? document.elementsFromPoint(x, y) : []).filter((e) => !e.closest('#tws-panel')).slice(0, 6).map((e) => {
+        const c0 = (typeof e.className === 'string' ? e.className : '').split(/\s+/).filter(Boolean)[0] || '';
+        return e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (c0 ? '.' + c0 : '');
+      });
+      L.push(`  ${Math.round(x)},${Math.round(y)}: ${st.join(' > ')}`);
+    });
+    L.push('lifted now: ' + chatLifted.length + ' (' + chatLifted.map((e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '')).join(', ') + ')');
+    return L.join('\n');
   }
   function chatTopWatch() {
     const root = document.getElementById('chatRoot');
@@ -10762,6 +10809,7 @@ const __twsOuter = (() => {
         <button id="tws-adv-pcmode" style="margin-bottom:4px;" ${IS_PDA ? 'disabled' : ''}>${pcMode() ? '\ud83d\udcf1 Switch to Mobile Mode' : '\ud83d\udda5\ufe0f Switch to PC Mode'}</button>
         <div style="color:#888;font-size:11px;margin:0 0 8px;">${IS_PDA ? 'PC Mode is for desktop browsers (not Torn PDA).' : pcMode() ? 'PC Mode is on: Enemy | Home | Targets + Attacks log side by side when the window is at least 1100px wide.' : 'Wide desktop layout: Enemy | Home | Targets + Attacks log side by side (windows 1100px+). Saved on this device.'}</div>
         <button id="tws-adv-bounty" style="margin-bottom:8px;">💰 Bounty amounts ›</button>
+        ${IS_SBX_BUILD ? '<button id="tws-adv-chatscan" style="margin-bottom:8px;">\ud83d\udccb Copy chat layout (open chat first, then paste it to Claude)</button>' : ''}
         <div class="tws-adv-group" style="margin-top:0;">🐙 Kraken Intel</div>
         <div style="color:#888;font-size:11px;margin:2px 0 8px;">Loadouts Torn reveals on attack pages you view are shared with other contributors when \u201cShare loadouts\u201d below is on. Your Torn API key stays on this device and is never uploaded with shared intel.</div>
         ${SOS_SANDBOX_BUILD ? '<button id="tws-calls-debug" style="margin-bottom:6px;">\u260e Copy Called chat check (for Claude)</button>' : ''}
@@ -10856,6 +10904,15 @@ const __twsOuter = (() => {
       showToast(on ? (window.innerWidth >= WIDE_MIN_WIDTH ? 'PC Mode on' : 'PC Mode on \u2013 widen the window to 1100px+ for the side-by-side layout') : 'Mobile Mode on');
       if (!on && popout) { popout.userSized = false; popout.root.style.top = popout.root.style.left = popout.root.style.width = popout.root.style.height = ''; }
       render();
+    });
+    const chatScanBtn = body.querySelector('#tws-adv-chatscan');
+    if (chatScanBtn) chatScanBtn.addEventListener('click', () => {
+      let txt = '';
+      try { txt = chatLayoutScan(); } catch (e) { txt = 'scan failed: ' + e.message; }
+      let ok = false;
+      try { if (typeof GM_setClipboard === 'function') { GM_setClipboard(txt, 'text'); ok = true; } } catch (e) { /* next */ }
+      try { if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => {}, () => {}); ok = true; } catch (e) { /* ignore */ }
+      showToast(ok ? '\ud83d\udccb Chat layout copied: paste it to Claude.' : 'Couldn\u2019t copy the chat layout.', { ok, duration: 5000 });
     });
     body.querySelector('#tws-adv-bounty').addEventListener('click', () => {
       const oldScroll = body.querySelector('#tws-settings')?.scrollTop || 0;
