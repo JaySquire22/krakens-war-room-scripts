@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.78
+// @version      1.99.79
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.78';
+  const SCRIPT_VERSION = '1.99.79';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -5328,6 +5328,55 @@ const __twsOuter = (() => {
   // frames starts a new page, the chat connection inside it is switched off
   // before Torn's chat starts (checked every 10ms until the page has loaded).
   // ---------------------------------------------------------------------
+  // Torn chat on top of War Room: when a chat window is open (anything window-sized inside Torn's chat
+  // area), lift it and every layer it sits inside above the War Room panel; put them back when it closes.
+  // Works from sizes on screen, not Torn's class names (which change).
+  const CHAT_TOP_Z = '2147481500';
+  let chatLifted = [];
+  let chatTopRoot = null;
+  let chatTopRaf = 0;
+  function chatTopCheck() {
+    chatTopRaf = 0;
+    const root = document.getElementById('chatRoot');
+    let open = null;
+    if (root && featureOn('chatOnTop') && !IN_POPOUT_FRAME) {
+      const cands = root.querySelectorAll(':scope > div, :scope > div > div, :scope > div > div > div, :scope > div > div > div > div');
+      for (const el of cands) {
+        const r = el.getBoundingClientRect();
+        if (!(r.width >= 200 && r.height >= 160 && r.bottom > 0 && r.top < window.innerHeight)) continue;
+        // a real window has something to see: see-through wrappers around the chat buttons don't count
+        const cs = getComputedStyle(el);
+        const bg = cs.backgroundColor;
+        if ((bg && bg !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(bg)) || cs.backgroundImage !== 'none') { open = el; break; }
+      }
+    }
+    const want = [];
+    if (open) {
+      for (let el = open; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+        if (el === root || getComputedStyle(el).position !== 'static') want.push(el);
+      }
+    }
+    chatLifted.forEach((el) => {
+      if (want.includes(el)) return;
+      if (el.__twsZ) el.style.setProperty('z-index', el.__twsZ[0], el.__twsZ[1]); else el.style.removeProperty('z-index');
+      el.__twsZ = null;
+    });
+    want.forEach((el) => {
+      if (el.style.getPropertyValue('z-index') === CHAT_TOP_Z) return;
+      if (!el.__twsZ && el.style.getPropertyValue('z-index')) el.__twsZ = [el.style.getPropertyValue('z-index'), el.style.getPropertyPriority('z-index')];
+      el.style.setProperty('z-index', CHAT_TOP_Z, 'important');
+    });
+    chatLifted = want;
+  }
+  function chatTopWatch() {
+    const root = document.getElementById('chatRoot');
+    if (root && root !== chatTopRoot) {
+      chatTopRoot = root;
+      new MutationObserver(() => { if (!chatTopRaf) chatTopRaf = requestAnimationFrame(chatTopCheck); })
+        .observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+    }
+    chatTopCheck();
+  }
   function frameNoChat(w) {
     try {
       if (!w || w.__twsNoChat) return;
@@ -9412,6 +9461,7 @@ const __twsOuter = (() => {
     if (freedNow || perfTickCount % 15 === 0) safeRender(); else updateInPlace();
     try { lagTick(); } catch (e) { /* ignore */ }
     try { document.documentElement.classList.toggle('kwr-chat-top', featureOn('chatOnTop')); } catch (e) { /* ignore */ }
+    try { chatTopWatch(); } catch (e) { /* ignore */ }
     try { marqueeScan(); } catch (e) { /* ignore */ }
     if (wideActive() && perfTickCount % 5 === 0) renderAtkLog();
   }
