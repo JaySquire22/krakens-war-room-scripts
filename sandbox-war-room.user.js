@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.74
+// @version      1.99.75
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.74';
+  const SCRIPT_VERSION = '1.99.75';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -5346,16 +5346,36 @@ const __twsOuter = (() => {
       w.WebSocket = Guard;
     } catch (e) { /* another site or no access: leave it */ }
   }
+  // Every page a frame loads gets the guard, not just the first: if the page inside moves on (a link
+  // tapped in the pop-out, a form sent, Torn reloading it), the next page's chat is switched off too.
+  // Otherwise a frame's chat could take over the chat connection and stop your own chat opening.
   function guardFrameChat(el) {
-    if (!el || el.__twsChatTimer) return;
-    const stopAt = Date.now() + 20000;
+    if (!el) return;
+    if (!el.__twsChatArmed) {
+      el.__twsChatArmed = true;
+      // a new page is on its way: watch for its window as soon as the old one goes
+      el.addEventListener('load', () => {
+        let w = null;
+        try { w = el.contentWindow; } catch (e) { /* ignore */ }
+        frameNoChat(w); // in case the page arrived between checks
+        try {
+          if (w && !w.__twsPageHide) {
+            w.__twsPageHide = true;
+            w.addEventListener('pagehide', () => { setTimeout(() => guardFrameChat(el), 0); });
+            w.addEventListener('beforeunload', () => { setTimeout(() => guardFrameChat(el), 0); });
+          }
+        } catch (e) { /* ignore */ }
+      });
+    }
+    if (el.__twsChatTimer) return;
+    const stopAt = Date.now() + 60000; // slow page loads on phones can take a while
     const stop = () => { clearInterval(el.__twsChatTimer); el.__twsChatTimer = null; };
     el.__twsChatTimer = setInterval(() => {
       if (!el.isConnected || Date.now() > stopAt) { stop(); return; }
       let w = null;
       try { w = el.contentWindow; } catch (e) { /* ignore */ }
       frameNoChat(w);
-      try { if (w && w.document && w.document.readyState === 'complete' && w.location.href !== 'about:blank') stop(); } catch (e) { stop(); }
+      try { if (w && w.__twsNoChat && w.document && w.document.readyState === 'complete' && w.location.href !== 'about:blank') stop(); } catch (e) { stop(); }
     }, 10);
   }
 
