@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Sandbox War Room 🧪
 // @namespace    jay-torn-war-script-sandbox
-// @version      1.99.77
+// @version      1.99.78
 // @downloadURL  https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @updateURL    https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/sandbox-war-room.user.js
 // @description  [SANDBOX - test build, not for general use] Enemy hospital timers, quick attack links, and a chain timeout alert overlay for Torn faction war pages. Works in Tampermonkey (Firefox) and Torn PDA.
@@ -582,7 +582,7 @@ const __twsOuter = (() => {
   }, 2000);
 
 
-  const SCRIPT_VERSION = '1.99.77';
+  const SCRIPT_VERSION = '1.99.78';
 
   // ---------------------------------------------------------------------
   // PLATFORM DETECTION
@@ -628,6 +628,7 @@ const __twsOuter = (() => {
     popouts: 'tws_popouts',
     perfMode: 'tws_perf_mode',
     minPeople: 'tws_min_people',
+    layout: 'tws_layout', // chosen tab, sort and filters, kept across page loads
   };
 
   // Contact / credit details shown in Settings.
@@ -8614,6 +8615,35 @@ const __twsOuter = (() => {
     if (!sortByTab[side]) sortByTab[side] = { mode: 'timer', dir: 'asc' };
     return sortByTab[side];
   }
+  // The tab you were on and each tab's sort and filters are saved, so a new Torn page (or reopening the
+  // panel) keeps how you had things organised instead of going back to Timer.
+  let layoutSaved = '';
+  function saveLayout() {
+    try {
+      const f = {};
+      Object.keys(filtersByTab).forEach((k) => { f[k] = Array.from(filtersByTab[k] || []); });
+      const str = JSON.stringify({ v: viewSide, s: sortByTab, f });
+      if (str === layoutSaved) return;
+      layoutSaved = str;
+      setCfg(STORE_KEYS.layout, str);
+    } catch (e) { /* ignore */ }
+  }
+  function loadLayout() {
+    try {
+      const raw = getCfg(STORE_KEYS.layout, '');
+      if (!raw) return;
+      const o = JSON.parse(raw);
+      const MODES = ['timer', 'online', 'stats', 'respect'];
+      if (o && o.s) Object.keys(o.s).forEach((k) => {
+        const x = o.s[k];
+        if (x && MODES.includes(x.mode) && (x.dir === 'asc' || x.dir === 'desc')) sortByTab[k] = { mode: x.mode, dir: x.dir };
+      });
+      if (o && o.f) Object.keys(o.f).forEach((k) => { if (Array.isArray(o.f[k])) filtersByTab[k] = new Set(o.f[k].map(String)); });
+      if (o && ['enemy', 'home', 'target', 'log'].includes(o.v)) viewSide = o.v;
+      layoutSaved = raw;
+    } catch (e) { /* ignore */ }
+  }
+  loadLayout();
   // Each sort mode has its own sensible default direction, applied fresh
   // whenever you switch INTO that mode (not remembered across switches).
   const SORT_MODE_DEFAULT_DIR = { timer: 'asc', stats: 'desc', respect: 'desc', online: 'desc' };
@@ -11782,6 +11812,7 @@ const __twsOuter = (() => {
 
   function renderInner__raw(opts) {
     if (!panel) return;
+    saveLayout();
     // Wide mode: 'left' (Enemy/Target) or 'home' column; null = normal panel.
     const wideCol = (opts && opts.column) || null;
     applyHeaderVisibility();
