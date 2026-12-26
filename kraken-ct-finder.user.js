@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.0.3
-// @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Read-only: never moves or clicks for you.
+// @version      2.1.0
+// @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
 // @grant        GM_xmlhttpRequest
@@ -19,7 +19,8 @@
  * Map data and guides: Christmas Town Atlas by Felsync [3921027] - https://xmastownatlas.felsync.dev
  *
  * Data use: talks to xmastownatlas.felsync.dev (maps and guides) and api.torn.com (your snow globes).
- * Your API key goes only to Torn. Progress is stored on this device only. Never moves or clicks for you.
+ * Your API key goes only to Torn. Progress is stored on this device only.
+ * Never moves by itself: each press of the walk button is passed on as one tap on Torn's own map.
  */
 
 (function () {
@@ -90,14 +91,14 @@
       const at = (saved.prog || {})[id] || 0;
       tour = { id, map: g.mapIds[0], name: short(g.name), by: g.by && g.by.name, credit: g.credit, steps, i: Math.min(at, steps.length - 1), leg: 0, been: false };
       saved.tour = id; saved.target = null; last = null;
-      locate(); save(); fillSteps(); toggle(false); guideDraw();
+      locate(); save(); fillSteps(); toggle(false); guideDraw(); loadNav(tour.map);
     } catch (_) {
       if (open) say('Couldn\u2019t load the walkthrough. Try again in a moment.');
     }
     tourBusy = false;
   }
   function leave() {
-    tour = null; saved.tour = null; save(); worldHide();
+    tour = null; saved.tour = null; save(); worldHide(); heading = null; lightUp();
     ui.hud.hidden = true; badge();
     if (open) { describe(); draw(); }
   }
@@ -154,7 +155,7 @@
         if (on && far(ns, st.at) <= 3) return go(tour.i + 1);
       } else if (next.at && far(p, next.at) < far(st.at, next.at) - 1 && far(st.at, next.at) <= 40) return go(tour.i + 1);
     }
-    guideDraw();
+    guideDraw(); corner(p);
   }
   function words(a, b) {
     const x = b.x - a.x, y = b.y - a.y, o = [];
@@ -165,11 +166,17 @@
   // Which way to go right now
   function now() {
     const st = tour.steps[tour.i], p = walker(), l = st.legs[tour.leg];
-    if (!l) return { p, to: st.at, straight: true };
-    if (!p) return { p, to: { x: l[2], y: l[3] } };
+    if (!p) return { p, to: l ? { x: l[2], y: l[3] } : st.at };
+    if (tour.been && far(p, st.at) <= 1 + st.r) return { p, to: st.at };
+    if (!l) {
+      const path = st.at && far(p, st.at) ? wayTo(p, st) : null;
+      return path && path.length > 1 ? { p, to: run(path), path } : { p, to: st.at, straight: true };
+    }
     const n = nearest(p, tour.leg);
-    if (n.d > 1 && !(tour.been && far(p, st.at) <= 1 + st.r)) return { p, to: n.q, lost: true };
-    return { p, to: { x: l[2], y: l[3] } };
+    if (!n.d) return { p, to: { x: l[2], y: l[3] } };
+    const path = wayTo(p, st);
+    if (path && path.length > 1) return { p, to: run(path), path, lost: n.d > 1 };
+    return n.d > 1 ? { p, to: n.q, lost: true, blind: true } : { p, to: { x: l[2], y: l[3] } };
   }
   function guideDraw() {
     if (!ui) return;
@@ -191,11 +198,12 @@
     else {
       ang = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y); move = words(n.p, n.to);
       const d = far(n.p, n.to), at = 'to ' + n.to.x + ', ' + n.to.y;
-      hint = n.lost ? (d > 40 ? 'The route is a long way off. You may need an entrance first.' : 'Off the route. Head back ' + at)
-        : n.straight ? at + ' · straight line, walls not checked' : at + ' · turn ' + (tour.leg + 1) + ' of ' + legs;
+      hint = n.lost ? (n.blind && d > 40 ? 'The route is a long way off. You may need an entrance first.' : n.blind ? 'Off the route. Can\u2019t see a way round the walls, so this is a straight line.' : 'Off the route. This leads you back round the walls.')
+        : n.straight ? at + (nav ? ' · no way found on foot, so you may need an entrance' : ' · straight line, walls not checked') : n.path ? at + ' · ' + (n.path.length - 1) + ' steps in all' : at + ' · turn ' + (tour.leg + 1) + ' of ' + legs;
     }
     ui.move.textContent = move; ui.hint.textContent = hint; ui.step.textContent = st.t;
-    ui.dial.style.display = ang === null ? 'none' : '';
+    heading = ang === null || (tour.been && far(n.p, st.at) <= 1 + st.r) ? null : Math.round(ang / (Math.PI / 4) + 8) % 8;
+    ui.walk.hidden = heading === null; lightUp();
     if (ang !== null) ui.needle.setAttribute('transform', 'rotate(' + (ang * 180 / Math.PI) + ')');
     ui.jump.value = String(tour.i);
     ui.done.textContent = fin ? 'Finish' : 'Done'; ui.prev.disabled = !tour.i;
@@ -208,13 +216,140 @@
       if (!i || tour.steps[i - 1].part !== s.part) { group = document.createElement('optgroup'); group.label = s.part; ui.jump.append(group); }
       group.append(new Option((i + 1) + '/' + tour.steps.length + '  ' + s.t.split('\n')[0], i));
     });
-    ui.thanks.textContent = tour.name + ' guide by ' + tour.by + (tour.credit ? ', original by ' + tour.credit : '') + ' · Christmas Town Atlas';
+    ui.thanks.textContent = 'Red button: tap for a step, double-tap to keep walking, tap again to stop or turn. ' + tour.name + ' guide by ' + tour.by + (tour.credit ? ', original by ' + tour.credit : '') + ' · Christmas Town Atlas';
   }
   function finish() {
     const n = GLOBES[tour.map], prog = Object.assign({}, saved.prog);
     delete prog[tour.id]; saved.prog = prog;
     if (n && !key) own.add(norm(n));
     leave(); if (key) check(); globes();
+  }
+
+  /* ---------- walking ---------- */
+  // Torn walks in the direction you tap on its map, and keeps going if you double-tap.
+  // Each press of our button is passed on as exactly one tap there. Nothing is ever sent without a press.
+  let heading = null, held = { h: 0, t: 0 }, turnAt = '';
+  const SIDES = ['top', 'right-top', 'right', 'right-bottom', 'bottom', 'left-bottom', 'left', 'left-top'];
+  function lightUp() {
+    document.querySelectorAll('.kctf-lit').forEach((e) => { if (heading === null || !tour || !e.classList.contains(SIDES[heading])) e.classList.remove('kctf-lit'); });
+    if (tour && heading !== null) { const e = document.querySelector('.map-controls li.' + SIDES[heading]); if (e) e.classList.add('kctf-lit'); }
+  }
+  let tapping = Promise.resolve(), waiting = 0;
+  function press(e) {
+    if (!e.isTrusted || heading === null || waiting > 1) return;
+    // The second tap of a double-tap keeps the first one's direction, even if you've just reached a corner
+    const t = Date.now(), h = t - held.t < 400 ? held.h : heading; held = { h, t };
+    // Let go of one tap before starting the next, as a finger would
+    waiting++; tapping = tapping.then(() => tapMap(h, t)).then(() => { waiting--; }, () => { waiting--; });
+  }
+  async function tapMap(h, t) {
+    const root = document.querySelector('#christmastownroot'), me = document.querySelector('#world .svgImageWrap.you') || document.querySelector('.svgImageWrap.you');
+    const b = me && me.getBoundingClientRect();
+    if (!root || !b || !b.width) { ui.hint.textContent = 'Can\u2019t find you on Torn\u2019s map, so tap the map itself.'; return; }
+    const size = b.width > 12 && b.width < 130 ? b.width : 30;
+    const x = b.left + b.width / 2 + DIRS[h][0] * size * 1.3, y = b.top + b.height / 2 - DIRS[h][1] * size * 1.3;
+    ui.root.style.pointerEvents = 'none'; ui.hud.style.pointerEvents = 'none';
+    const el = document.elementFromPoint(x, y);
+    ui.root.style.pointerEvents = ''; ui.hud.style.pointerEvents = '';
+    if (!el || !root.contains(el)) { ui.hint.textContent = 'Scroll so your character is on screen, then press again.'; return; }
+    const o = { clientX: x, clientY: y, bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, pointerType: 'touch', isPrimary: true };
+    let finger = null;
+    try { finger = new Touch({ identifier: t, target: el, clientX: x, clientY: y, pageX: x + scrollX, pageY: y + scrollY }); } catch (_) {}
+    const touch = (type, on) => { if (finger) try { el.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: on ? [finger] : [], targetTouches: on ? [finger] : [], changedTouches: [finger] })); } catch (_) {} };
+    const P = window.PointerEvent || MouseEvent;
+    el.dispatchEvent(new P('pointerdown', o)); touch('touchstart', true); el.dispatchEvent(new MouseEvent('mousedown', o));
+    await new Promise((ok) => setTimeout(ok, 90));
+    const u = Object.assign({}, o, { buttons: 0 });
+    el.dispatchEvent(new P('pointerup', u)); touch('touchend', false); el.dispatchEvent(new MouseEvent('mouseup', u)); el.dispatchEvent(new MouseEvent('click', u));
+    await new Promise((ok) => setTimeout(ok, 30));
+  }
+  // A buzz when it's time to turn, since Torn keeps walking until you stop it
+  function corner(p) {
+    const k = tour.i + ':' + heading;
+    if (turnAt && turnAt !== k && Date.now() - held.t < 60000) try { navigator.vibrate(heading === null ? [60, 60, 60] : 60); } catch (_) {}
+    turnAt = k;
+  }
+
+  /* ---------- finding a way round walls ---------- */
+  // Directions clockwise from up, in the same order as the wall bits
+  const DIRS = [[0, 1], [1, 1], [1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1]];
+  const at = (x, y) => (x + 2000) * 4096 + (y + 2000);
+  let nav = null;
+  async function loadNav(id) {
+    if (nav && nav.id === id) return;
+    nav = null;
+    try {
+      const d = await getJson('/maps/' + encodeURIComponent(id) + '.json');
+      if (!tour || tour.map !== id || d.schema !== 1) return;
+      const seen = new Set(), n = (d.explored && d.explored.block) || 32, w = n / 4, rows = (d.explored && d.explored.rows) || {};
+      for (const k of Object.keys(rows)) {
+        const [bx, by] = k.split(',').map(Number);
+        for (let j = 0; j < n; j++) { const b = parseInt(rows[k].slice(j * w, j * w + w), 16); if (b) for (let i = 0; i < n; i++) if ((b >>> i) & 1) seen.add(at(bx + i, by - j)); }
+      }
+      const wall = new Map();
+      for (const [x, y, m] of (d.walls && d.walls.squares) || []) wall.set(at(x, y), m);
+      nav = { id, seen, wall, avoid: new Set((d.entrances || []).map((e) => at(e.x, e.y))), key: '', path: null };
+      guideDraw();
+    } catch (_) { /* no wall data: the arrow falls back to a straight line */ }
+  }
+  // Cheapest walk from p to any square in goals (a Set). Each turn costs a little, so it prefers long straight runs
+  function findWay(p, goals) {
+    const heap = [], cost = new Map(), from = new Map(), TURN = 1.5;
+    const push = (e) => { let i = heap.push(e) - 1; while (i) { const q = (i - 1) >> 1; if (heap[q][0] <= e[0]) break; heap[i] = heap[q]; i = q; } heap[i] = e; };
+    const pop = () => {
+      const top = heap[0], e = heap.pop(), n = heap.length;
+      if (n) { let i = 0; for (;;) { let c = i * 2 + 1; if (c >= n) break; if (c + 1 < n && heap[c + 1][0] < heap[c][0]) c++; if (heap[c][0] >= e[0]) break; heap[i] = heap[c]; i = c; } heap[i] = e; }
+      return top;
+    };
+    push([0, p.x, p.y, 8]); cost.set(at(p.x, p.y) * 9 + 8, 0);
+    let left = 120000;
+    while (heap.length && left--) {
+      const [c, x, y, d] = pop(), k = at(x, y) * 9 + d;
+      if (c > cost.get(k)) continue;
+      if (goals.has(at(x, y))) {
+        const out = [{ x, y }]; let q = k;
+        while (from.has(q)) { q = from.get(q); const v = Math.floor(q / 9); out.push({ x: Math.floor(v / 4096) - 2000, y: (v % 4096) - 2000 }); }
+        return out.reverse();
+      }
+      const w = nav.wall.get(at(x, y)) || 0;
+      for (let i = 0; i < 8; i++) {
+        const nx = x + DIRS[i][0], ny = y + DIRS[i][1], n = at(nx, ny), goal = goals.has(n);
+        if (!nav.seen.has(n) || ((w >> i) & 1) || (((nav.wall.get(n) || 0) >> ((i + 4) % 8)) & 1) || (nav.avoid.has(n) && !goal)) continue;
+        const nk = n * 9 + i, nc = c + 1 + (d !== 8 && d !== i ? TURN : 0);
+        if (nc < (cost.has(nk) ? cost.get(nk) : Infinity)) { cost.set(nk, nc); from.set(nk, k); push([nc, nx, ny, i]); }
+      }
+    }
+    return null;
+  }
+  // Squares still to walk on this step's route
+  function squares(from) {
+    const out = new Set();
+    tour.steps[tour.i].legs.forEach((l, i) => {
+      if (i < from) return;
+      const n = Math.max(Math.abs(l[2] - l[0]), Math.abs(l[3] - l[1]));
+      for (let k = 0; k <= n; k++) out.add(at(Math.round(l[0] + (l[2] - l[0]) * k / n), Math.round(l[1] + (l[3] - l[1]) * k / n)));
+    });
+    return out;
+  }
+  // A walkable path from p back to the route, or to the goal of a step with no route
+  function wayTo(p, st) {
+    if (!nav || nav.id !== tour.map) return null;
+    const key = tour.i + ':' + tour.leg;
+    if (nav.key === key && nav.path) { const i = nav.path.findIndex((q) => q.x === p.x && q.y === p.y); if (i >= 0) return nav.path.slice(i); }
+    if (nav.key === key + '@' + p.x + ',' + p.y) return nav.path;
+    let goals = st.legs.length ? squares(tour.leg) : new Set([at(st.at.x, st.at.y)]);
+    let path = findWay(p, goals);
+    // People often stand on squares you can't step onto, so next to them will do
+    if (!path && !st.legs.length) { goals = new Set(DIRS.map(([x, y]) => at(st.at.x + x, st.at.y + y))); path = findWay(p, goals); }
+    nav.path = path; nav.key = path ? key : key + '@' + p.x + ',' + p.y;
+    return path;
+  }
+  // Far end of the first straight run of a path
+  function run(path) {
+    if (path.length < 2) return path[0];
+    const dx = path[1].x - path[0].x, dy = path[1].y - path[0].y; let i = 1;
+    while (i + 1 < path.length && path[i + 1].x - path[i].x === dx && path[i + 1].y - path[i].y === dy) i++;
+    return path[i];
   }
 
   /* The route on Torn's own map: things there sit at left = x * 30, top = -y * 30 inside .objects-layer */
@@ -240,8 +375,12 @@
     const rest = st.legs.slice(tour.leg);
     // Separate runs, so a gap in the route isn't joined up
     const runs = [];
-    rest.forEach((l, i) => { if (!i || rest[i - 1][2] !== l[0] || rest[i - 1][3] !== l[1]) runs.push([i || n.lost ? { x: l[0], y: l[1] } : n.p]); runs[runs.length - 1].push({ x: l[2], y: l[3] }); });
+    rest.forEach((l, i) => { if (!i || rest[i - 1][2] !== l[0] || rest[i - 1][3] !== l[1]) runs.push([i || n.path || n.lost ? { x: l[0], y: l[1] } : n.p]); runs[runs.length - 1].push({ x: l[2], y: l[3] }); });
     for (const r of runs) { line(r, 4.5, '#ffffff99'); line(r, 2.5, RED); }
+    // The way back to the route, or to the goal, dashed
+    if (n.path) { line(n.path, 4.5, '#ffffff99'); line(n.path, 2.5, RED); world.lastChild.setAttribute('stroke-dasharray', '1 6'); }
+    // Where this straight run ends: stop or turn here
+    if (n.to && far(n.p, n.to)) add('rect', { x: n.to.x * 30 + 3, y: -n.to.y * 30 + 3, width: 24, height: 24, rx: 5, fill: '#ff2d3533', stroke: RED, 'stroke-width': 2.5 });
     // A small arrow beside you, pointing the way
     if (n.to && far(n.p, n.to)) {
       const a = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y);
@@ -573,6 +712,7 @@
       for (const [x, y, w, k] of st.areas) { g.fillStyle = '#ff2d3540'; g.fillRect(sx(x), sy(y), w * s, k * s); }
       st.legs.forEach((a) => line(a, 4.5, '#ffffffb0'));
       st.legs.forEach((a, i) => line(a, 2.5, i < tour.leg ? '#8494a3' : RED));
+      if (n.path) { g.setLineDash([2, 6]); for (let i = 1; i < n.path.length; i++) line([n.path[i - 1].x, n.path[i - 1].y, n.path[i].x, n.path[i].y], 2.5, RED); g.setLineDash([]); }
       if (n.p && n.to && far(n.p, n.to)) {
         const a = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y);
         g.save(); g.translate(sx(n.p.x) + h + Math.sin(a) * 28, sy(n.p.y) + h - Math.cos(a) * 28); g.rotate(a);
@@ -671,6 +811,7 @@
   }
   function tick() {
     const p = domPos() || netPos;
+    if (tour) lightUp();
     if (tour && !open && you && (!world || !world.isConnected)) guideDraw();   // Torn redrew its map
     if (!p || (you && you.x === p.x && you.y === p.y)) return;
     you = p;
@@ -714,11 +855,15 @@
   #kctf .hud{position:fixed;left:8px;right:8px;bottom:8px;max-width:460px;margin:0 auto;z-index:999990;background:#0f1822f2;color:#eef3f7;border:1px solid #c4252f;border-radius:14px;padding:8px 10px;box-shadow:0 3px 14px rgba(0,0,0,.5)}
   #kctf .hud.up{bottom:auto;top:8px}
   #kctf .hud .turn{display:flex;align-items:center;gap:12px;min-height:58px}
-  #kctf .hud svg{flex:none;width:56px;height:56px;background:#fff;border-radius:50%}
+  #kctf .hud svg{flex:none;width:56px;height:56px;background:#fff;border-radius:50%;display:block}
+  #kctf .hud .say{flex:1;min-width:0}
+  #kctf .hud .walk{flex:none;width:92px;padding:6px 0 5px;border:0;border-radius:12px;background:#c4252f;color:#fff;font-size:13px;font-weight:700;cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  #kctf .hud .walk svg{margin:0 auto 3px;pointer-events:none} #kctf .hud .walk:active{background:#8f161e}
+  .map-controls li.kctf-lit{filter:drop-shadow(0 0 3px #ff2d35) drop-shadow(0 0 5px #ff2d35)!important;background-color:#ff2d3566!important;border-radius:50%!important;color:#ff2d35!important}
   #kctf .hud .move{font-size:21px;font-weight:700;line-height:1.15} #kctf .hud .hint{font-size:13px;line-height:1.3;color:#c6d3de;margin-top:2px}
   #kctf .hud .step{font-size:15px;font-weight:700;line-height:1.3;white-space:pre-line;max-height:80px;overflow-y:auto;margin:6px 0}
   #kctf .hud .btns{display:flex;gap:6px} #kctf .hud .btns button{flex:1;height:44px;min-width:0;border:0;border-radius:8px;background:#2a3d50;color:#fff;font-size:15px;font-weight:700;padding:0;cursor:pointer}
-  #kctf .hud .btns .done{flex:1.6;background:#c4252f} #kctf .hud button:disabled{opacity:.45}
+  #kctf .hud .btns .done{flex:1.6} #kctf .hud button:disabled{opacity:.45}
   #kctf .hud .more{margin-top:6px} #kctf .hud .more select{width:100%;height:44px;font-size:14px}
   #kctf .hud .thanks{font-size:12px;color:#a9bac9;margin-top:6px}
   #kctf .info{padding:10px 12px 4px;font-size:15px;line-height:1.4;min-height:52px}
@@ -750,7 +895,7 @@
         <div class="credit">Map and guides: <a href="https://xmastownatlas.felsync.dev" target="_blank" rel="noopener">Christmas Town Atlas</a> by Felsync [3921027]</div>
       </div>
       <div class="hud" role="region" aria-label="Walkthrough" hidden>
-        <div class="turn"><svg viewBox="-30 -30 60 60" aria-hidden="true"><path d="M0-20 14-2H5V19H-5V-2H-14Z" fill="#d81f2a"/></svg><div aria-live="polite"><div class="move"></div><div class="hint"></div></div></div>
+        <div class="turn"><div class="say" aria-live="polite"><div class="move"></div><div class="hint"></div></div><button class="walk" type="button" aria-label="Walk this way. Double-tap to keep walking"><svg viewBox="-30 -30 60 60" aria-hidden="true"><path d="M0-20 14-2H5V19H-5V-2H-14Z" fill="#d81f2a"/></svg><span>×2 to walk</span></button></div>
         <div class="step"></div>
         <div class="btns"><button class="prev" type="button">Back</button><button class="done" type="button">Done</button><button class="full" type="button">Map</button><button class="dots" type="button" aria-label="More options">•••</button></div>
         <div class="more" hidden><select aria-label="Jump to step"></select><div class="btns" style="margin-top:6px"><button class="flip" type="button">Move to top</button><button class="exit" type="button">Exit walkthrough</button></div><div class="thanks"></div></div>
@@ -760,13 +905,14 @@
     ui = { root, button: q('.btn'), panel: q('.panel'), form: q('form'), input: q('input'), recent: q('.recent'),
       select: q('select'), me: q('.me'), canvas: q('canvas'), info: q('.info'),
       start: q('.start'), globes: q('.globes'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'),
-      hud: q('.hud'), dial: q('.hud svg'), needle: q('.hud svg path'), move: q('.move'), hint: q('.hint'), step: q('.step'), prev: q('.prev'), done: q('.done'), jump: q('.more select'), thanks: q('.thanks') };
+      hud: q('.hud'), walk: q('.walk'), needle: q('.hud svg path'), move: q('.move'), hint: q('.hint'), step: q('.step'), prev: q('.prev'), done: q('.done'), jump: q('.more select'), thanks: q('.thanks') };
     const flip = () => { ui.hud.classList.toggle('up', !!saved.up); q('.flip').textContent = saved.up ? 'Move to bottom' : 'Move to top'; };
     flip();
     q('.flip').onclick = () => { saved.up = !saved.up; save(); flip(); };
     q('.dots').onclick = () => { q('.more').hidden = !q('.more').hidden; };
     q('.exit').onclick = () => { q('.more').hidden = true; leave(); };
     q('.full').onclick = () => { saved.map = tour.map; save(); toggle(true); };
+    ui.walk.onclick = press;
     ui.prev.onclick = () => go(tour.i - 1);
     ui.done.onclick = () => (tour.i === tour.steps.length - 1 ? finish() : go(tour.i + 1));
     ui.jump.onchange = () => { go(+ui.jump.value); q('.more').hidden = true; };
