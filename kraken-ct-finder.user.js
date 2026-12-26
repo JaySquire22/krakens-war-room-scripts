@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.1.0
+// @version      2.1.1
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -173,7 +173,11 @@
       return path && path.length > 1 ? { p, to: run(path), path } : { p, to: st.at, straight: true };
     }
     const n = nearest(p, tour.leg);
-    if (!n.d) return { p, to: { x: l[2], y: l[3] } };
+    if (!n.d) {
+      const to = { x: l[2], y: l[3] }, m = (learned[tour.map] || new Map()).get(at(p.x, p.y)) || 0;
+      const i = far(p, to) ? Math.round(Math.atan2(to.x - p.x, to.y - p.y) / (Math.PI / 4) + 8) % 8 : -1;
+      return { p, to, shut: i >= 0 && !!((m >> i) & 1) };
+    }
     const path = wayTo(p, st);
     if (path && path.length > 1) return { p, to: run(path), path, lost: n.d > 1 };
     return n.d > 1 ? { p, to: n.q, lost: true, blind: true } : { p, to: { x: l[2], y: l[3] } };
@@ -198,7 +202,8 @@
     else {
       ang = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y); move = words(n.p, n.to);
       const d = far(n.p, n.to), at = 'to ' + n.to.x + ', ' + n.to.y;
-      hint = n.lost ? (n.blind && d > 40 ? 'The route is a long way off. You may need an entrance first.' : n.blind ? 'Off the route. Can\u2019t see a way round the walls, so this is a straight line.' : 'Off the route. This leads you back round the walls.')
+      hint = n.path && door(n.path) ? 'Through the entrance at ' + door(n.path).x + ', ' + door(n.path).y + ' · ' + (n.path.length - 1) + ' steps in all' : n.lost ? (n.blind && d > 40 ? 'The route is a long way off. You may need an entrance first.' : n.blind ? 'Off the route. Can\u2019t see a way round the walls, so this is a straight line.' : 'Off the route. This leads you back to it.')
+        : n.shut ? 'Torn says this way is blocked. You may need to do something here first.'
         : n.straight ? at + (nav ? ' · no way found on foot, so you may need an entrance' : ' · straight line, walls not checked') : n.path ? at + ' · ' + (n.path.length - 1) + ' steps in all' : at + ' · turn ' + (tour.leg + 1) + ' of ' + legs;
     }
     ui.move.textContent = move; ui.hint.textContent = hint; ui.step.textContent = st.t;
@@ -275,6 +280,27 @@
   const DIRS = [[0, 1], [1, 1], [1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1]];
   const at = (x, y) => (x + 2000) * 4096 + (y + 2000);
   let nav = null;
+  // Pure black artwork is empty space, not floor
+  const VOID = new Set(["Ground/258.png", "Ground/259.png", "Ground/260.png", "Ground/261.png", "Ground/262.png", "Ground/263.png", "Ground/264.png", "River/8.png", "River/9.png"]);
+  // What Torn itself says about the sides of squares you've stood on. This beats the Atlas. Map id -> square -> wall bits
+  const learned = {};
+  const SIDE_NAMES = ['top', 'rightTop', 'right', 'rightBottom', 'bottom', 'leftBottom', 'left', 'leftTop'];
+  function learn(p, b) {
+    if (!p || !b || typeof b !== 'object' || !liveMap) return;
+    let m = 0, known = 0;
+    SIDE_NAMES.forEach((k, i) => { if (typeof b[k] === 'boolean') { known++; if (b[k]) m |= 1 << i; } });
+    if (known < 8) return;
+    const l = learned[liveMap] || (learned[liveMap] = new Map()), k = at(p.x, p.y);
+    if (l.get(k) === m) return;
+    l.set(k, m);
+    if (nav && nav.id === liveMap && (nav.wall.get(k) || 0) !== m) { nav.key = ''; nav.path = null; }
+  }
+  function shut(x, y, i) {
+    const l = learned[nav.id], a = at(x, y), b = at(x + DIRS[i][0], y + DIRS[i][1]), j = (i + 4) % 8;
+    if (l && l.has(a)) return (l.get(a) >> i) & 1;
+    if (l && l.has(b)) return (l.get(b) >> j) & 1;
+    return nav.empty.has(b) || (((nav.wall.get(a) || 0) >> i) & 1) || (((nav.wall.get(b) || 0) >> j) & 1);
+  }
   async function loadNav(id) {
     if (nav && nav.id === id) return;
     nav = null;
@@ -288,7 +314,25 @@
       }
       const wall = new Map();
       for (const [x, y, m] of (d.walls && d.walls.squares) || []) wall.set(at(x, y), m);
-      nav = { id, seen, wall, avoid: new Set((d.entrances || []).map((e) => at(e.x, e.y))), key: '', path: null };
+      // Empty space: squares whose top solid floor tile is black, apart from any the guide itself walks on
+      const empty = new Set(), solid = /\/(Ground|River|Road|Indoor Carpets|Paths|Bridge|Area [^/]+)\//;
+      for (const t of d.tiles) {
+        if (t[5]) continue;
+        const name = String(d.pictures[t[4]]), dark = VOID.has(name.split('library/')[1]);
+        if (!dark && !solid.test(name)) continue;
+        for (let x = Math.floor(t[0]); x < t[0] + t[2]; x++) for (let y = Math.ceil(t[1]); y > t[1] - t[3]; y--) { if (dark) empty.add(at(x, y)); else empty.delete(at(x, y)); }
+      }
+      for (const st of tour.steps) {
+        if (st.at) empty.delete(at(st.at.x, st.at.y));
+        for (const l of st.legs) { const m = Math.max(Math.abs(l[2] - l[0]), Math.abs(l[3] - l[1])); for (let k = 0; k <= m; k++) empty.delete(at(Math.round(l[0] + (l[2] - l[0]) * k / m), Math.round(l[1] + (l[3] - l[1]) * k / m))); }
+      }
+      // Entrances: walking onto one drops you somewhere else
+      const doors = new Map(), avoid = new Set();
+      for (const e of d.entrances || []) {
+        const k = at(e.x, e.y);
+        if (e.hazard) avoid.add(k); else { if (!doors.has(k)) doors.set(k, []); doors.get(k).push([e.toX, e.toY]); }
+      }
+      nav = { id, seen, wall, empty, doors, avoid, key: '', path: null };
       guideDraw();
     } catch (_) { /* no wall data: the arrow falls back to a straight line */ }
   }
@@ -302,7 +346,7 @@
       return top;
     };
     push([0, p.x, p.y, 8]); cost.set(at(p.x, p.y) * 9 + 8, 0);
-    let left = 120000;
+    let left = 300000;
     while (heap.length && left--) {
       const [c, x, y, d] = pop(), k = at(x, y) * 9 + d;
       if (c > cost.get(k)) continue;
@@ -311,10 +355,14 @@
         while (from.has(q)) { q = from.get(q); const v = Math.floor(q / 9); out.push({ x: Math.floor(v / 4096) - 2000, y: (v % 4096) - 2000 }); }
         return out.reverse();
       }
-      const w = nav.wall.get(at(x, y)) || 0;
+      const out = d !== 8 && nav.doors.get(at(x, y));
+      if (out) {
+        for (const [tx, ty] of out) { const nk = at(tx, ty) * 9 + 8, nc = c + 4; if (nc < (cost.has(nk) ? cost.get(nk) : Infinity)) { cost.set(nk, nc); from.set(nk, k); push([nc, tx, ty, 8]); } }
+        continue;
+      }
       for (let i = 0; i < 8; i++) {
         const nx = x + DIRS[i][0], ny = y + DIRS[i][1], n = at(nx, ny), goal = goals.has(n);
-        if (!nav.seen.has(n) || ((w >> i) & 1) || (((nav.wall.get(n) || 0) >> ((i + 4) % 8)) & 1) || (nav.avoid.has(n) && !goal)) continue;
+        if (!nav.seen.has(n) || shut(x, y, i) || (nav.avoid.has(n) && !goal)) continue;
         const nk = n * 9 + i, nc = c + 1 + (d !== 8 && d !== i ? TURN : 0);
         if (nc < (cost.has(nk) ? cost.get(nk) : Infinity)) { cost.set(nk, nc); from.set(nk, k); push([nc, nx, ny, i]); }
       }
@@ -344,9 +392,12 @@
     nav.path = path; nav.key = path ? key : key + '@' + p.x + ',' + p.y;
     return path;
   }
+  const jump = (a, b) => far(a, b) > 1;
+  // First entrance a path goes through, if any
+  function door(path) { for (let i = 1; i < path.length; i++) if (jump(path[i - 1], path[i])) return path[i - 1]; return null; }
   // Far end of the first straight run of a path
   function run(path) {
-    if (path.length < 2) return path[0];
+    if (path.length < 2 || jump(path[0], path[1])) return path[0];
     const dx = path[1].x - path[0].x, dy = path[1].y - path[0].y; let i = 1;
     while (i + 1 < path.length && path[i + 1].x - path[i].x === dx && path[i + 1].y - path[i].y === dy) i++;
     return path[i];
@@ -378,7 +429,11 @@
     rest.forEach((l, i) => { if (!i || rest[i - 1][2] !== l[0] || rest[i - 1][3] !== l[1]) runs.push([i || n.path || n.lost ? { x: l[0], y: l[1] } : n.p]); runs[runs.length - 1].push({ x: l[2], y: l[3] }); });
     for (const r of runs) { line(r, 4.5, '#ffffff99'); line(r, 2.5, RED); }
     // The way back to the route, or to the goal, dashed
-    if (n.path) { line(n.path, 4.5, '#ffffff99'); line(n.path, 2.5, RED); world.lastChild.setAttribute('stroke-dasharray', '1 6'); }
+    if (n.path) {
+      const parts = [[n.path[0]]];
+      for (let i = 1; i < n.path.length; i++) { if (jump(n.path[i - 1], n.path[i])) parts.push([]); parts[parts.length - 1].push(n.path[i]); }
+      for (const q of parts) { line(q, 4.5, '#ffffff99'); line(q, 2.5, RED); world.lastChild.setAttribute('stroke-dasharray', '1 6'); }
+    }
     // Where this straight run ends: stop or turn here
     if (n.to && far(n.p, n.to)) add('rect', { x: n.to.x * 30 + 3, y: -n.to.y * 30 + 3, width: 24, height: 24, rx: 5, fill: '#ff2d3533', stroke: RED, 'stroke-width': 2.5 });
     // A small arrow beside you, pointing the way
@@ -471,6 +526,7 @@
       if (open) loadMap(liveMap);
     }
     netPos = posFrom(md) || posFrom(data) || netPos;
+    learn(posFrom(md), md.currentBlocking);
     tick();
   }
   const realFetch = PW.fetch;
@@ -712,7 +768,7 @@
       for (const [x, y, w, k] of st.areas) { g.fillStyle = '#ff2d3540'; g.fillRect(sx(x), sy(y), w * s, k * s); }
       st.legs.forEach((a) => line(a, 4.5, '#ffffffb0'));
       st.legs.forEach((a, i) => line(a, 2.5, i < tour.leg ? '#8494a3' : RED));
-      if (n.path) { g.setLineDash([2, 6]); for (let i = 1; i < n.path.length; i++) line([n.path[i - 1].x, n.path[i - 1].y, n.path[i].x, n.path[i].y], 2.5, RED); g.setLineDash([]); }
+      if (n.path) { g.setLineDash([2, 6]); for (let i = 1; i < n.path.length; i++) if (!jump(n.path[i - 1], n.path[i])) line([n.path[i - 1].x, n.path[i - 1].y, n.path[i].x, n.path[i].y], 2.5, RED); g.setLineDash([]); }
       if (n.p && n.to && far(n.p, n.to)) {
         const a = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y);
         g.save(); g.translate(sx(n.p.x) + h + Math.sin(a) * 28, sy(n.p.y) + h - Math.cos(a) * 28); g.rotate(a);
