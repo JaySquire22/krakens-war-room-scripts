@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.2.0
+// @version      2.2.1
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -480,33 +480,44 @@
   const GLOBES = { '5be8379b241ebe455993a48e': 'Candy Cane', '6949702ba97d1e63b80ac10e': 'Angel', '69502aeef99cf3b9d20b91c4': 'Teddy', '5fe0f7b0b77f506cf56dddda': 'Seraphim', '68a5654a52906cc99901c34c': 'Krampus', '6508e6b190cd280ff30ba4ba': 'Ambulance', '5fff933ec57728037c0d6f79': 'Fairground', '61c9b5b6afb19d541f0746f8': 'Industrial', '61e05a61dfbf5c4f5d177792': 'Scarecrow', '5dcad3790bbda5818177f67a': 'Car', '5db1c849a86d0d10433ff89d': 'Gravestone', '5db19d3b0bbda5ba2672c0db': 'Skates', '61c618fdde77a73e6f726897': 'Twinkle', '5fadac5ca3778521ed06d5bb': 'Ship Wheel', '5dd407720bbda57f1c26faa9': 'Sawmill', '5f8f1fce15d0f81cb74d138d': 'Puzzle', '5ddbf72d9b1c9ed5a02db96b': 'Labyrinth', '5fe73b1684282e491c4c917e': 'Gargoyle', '5f8db38fb7015a05a01b9312': 'House' };
   const PDA_KEY = '###PDA-APIKEY###';   // Torn PDA swaps this for your own key
   const KEYOK = /^[A-Za-z0-9]{16}$/;
-  const norm = (t) => String(t).toLowerCase().replace(/[^a-z]/g, '').replace(/snowglobe$/, '');
+  const norm = (t) => String(t).toLowerCase().replace(/[^a-z]/g, '').replace(/snowglobe|globe$/, '');
   const own = new Set(Array.isArray(saved.own) ? saved.own : []);
   const has = (n) => own.has(norm(n));
   let key = KEYOK.test(PDA_KEY) ? PDA_KEY : '';
   if (!key) try { key = localStorage.getItem(STORE + 'Key') || ''; } catch (_) {}
   const fromPda = KEYOK.test(PDA_KEY);
-  let checkedAt = 0;
+  let checkedAt = 0, checking = false, trouble = '';
+  // One line under the map picker, so missing ticks always have a reason
+  function tickLine() {
+    if (!ui) return;
+    const n = maps.filter((m) => has(GLOBES[m.id])).length;
+    ui.gline.textContent = checking && !checkedAt ? 'Checking your globes with Torn…'
+      : trouble ? 'Globe ticks may be out of date: ' + trouble
+      : checkedAt ? (n ? '✅ = globe found. You have ' + n + ' of these.' : 'Torn says you don\u2019t have any of these globes yet.')
+      : key ? '' : 'To see ticks for globes you\u2019ve found, press Globes and add your key.';
+  }
   async function check() {
-    if (!key) return;
+    if (!key || checking) return;
+    checking = true; tickLine();
     ui.gstat.textContent = 'Checking with Torn…';
     try {
       const url = 'https://api.torn.com/v2/user/christmastown?comment=ct-finder&key=' + encodeURIComponent(key);
       let d;
-      try { d = await (await realFetch.call(PW, url, { credentials: 'omit' })).json(); } catch (_) { d = await pdaGet(url); }
+      try { d = await (await realFetch.call(PW, url, { credentials: 'omit' })).json(); } catch (_) { try { d = await pdaGet(url); } catch (__) { d = await gmGet(url); } }
       if (d.error) {
         if (!fromPda && [2, 16, 18].includes(d.error.code)) { key = ''; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} }
         ui.gstat.textContent = d.error.code === 2 ? 'Torn doesn\u2019t recognise that key.' : d.error.code === 16 ? 'That key can\u2019t read Christmas Town. Use a Minimal key.' : 'Torn said: ' + d.error.error;
+        trouble = ui.gstat.textContent;
       } else {
         const c = d.christmastown;
         own.clear(); c.snow_globes.forEach((g) => own.add(norm(g.name)));
-        checkedAt = Date.now();
+        checkedAt = Date.now(); trouble = '';
         if (!fromPda) try { localStorage.setItem(STORE + 'Key', key); } catch (_) {}
         const t = c.today || {}, todo = [!t.santa_visited && 'Santa', !t.wheel_spun && 'the wheel', !t.present_picked && 'your present'].filter(Boolean);
         ui.gstat.textContent = 'Up to date. ' + (todo.length ? 'Still to do today: ' + todo.join(', ') + '.' : 'Santa, wheel and present all done today.');
       }
-    } catch (_) { ui.gstat.textContent = 'Couldn\u2019t reach Torn. Your last saved ticks are shown.'; }
-    globes();
+    } catch (_) { ui.gstat.textContent = 'Couldn\u2019t reach Torn. Your last saved ticks are shown.'; trouble = 'couldn\u2019t reach Torn.'; }
+    checking = false; globes();
   }
   function globes() {
     if (!ui) return;
@@ -514,7 +525,8 @@
     const rows = maps.filter((m) => GLOBES[m.id]).sort((a, b) => has(GLOBES[a.id]) - has(GLOBES[b.id]));
     ui.globes.textContent = rows.length ? 'Globes ' + rows.filter((m) => has(GLOBES[m.id])).length + '/' + rows.length : 'Globes';
     ui.keyform.hidden = !!key; ui.keynote.hidden = !!key; ui.forget.hidden = !key || fromPda; ui.refresh.hidden = !key;
-    for (const o of ui.select.options) { const m = maps.find((q) => q.id === o.value); if (m) o.textContent = (has(GLOBES[m.id]) ? '✓ ' : '') + m.name; }
+    for (const o of ui.select.options) { const m = maps.find((q) => q.id === o.value); if (m) o.textContent = (has(GLOBES[m.id]) ? '✅ ' : '') + m.name; }
+    tickLine();
     ui.list.textContent = '';
     for (const m of rows) {
       const n = GLOBES[m.id], g = guideFor(m.id), row = document.createElement('div'), a = document.createElement('button'), t = document.createElement('button'), b = document.createElement('b'), s = document.createElement('span');
@@ -953,6 +965,7 @@
   #kctf .hud .btns .done{flex:1.6} #kctf .hud button:disabled{opacity:.45}
   #kctf .hud .more{margin-top:6px} #kctf .hud .more select{width:100%;height:44px;font-size:14px}
   #kctf .hud .thanks{font-size:12px;color:#a9bac9;margin-top:6px}
+  #kctf .gline{padding:0 10px 8px;font-size:13px;color:#c6d3de} #kctf .gline:empty{display:none}
   #kctf .info{padding:10px 12px 4px;font-size:15px;line-height:1.4;min-height:52px}
   #kctf .info b{font-size:18px}
   #kctf .credit{padding:0 12px max(8px,env(safe-area-inset-bottom));font-size:12px;color:#a9bac9}
@@ -969,6 +982,7 @@
           <button class="go" type="submit">Find</button><button class="x" type="button" aria-label="Close">✕</button></form>
         <div class="recent"></div>
         <div class="bar" style="padding-top:0"><select aria-label="Map"></select><button class="me" type="button">Me</button><button class="globes" type="button">Globes</button></div>
+        <div class="gline" aria-live="polite"></div>
         <div class="mapbox"><canvas></canvas><div class="zoom">
           <button type="button" data-z="1.6" aria-label="Zoom in">+</button><button type="button" data-z="0.625" aria-label="Zoom out">−</button>
           <button type="button" data-z="fit" aria-label="Show whole map">⤢</button></div>
@@ -991,7 +1005,7 @@
     const q = (s) => root.querySelector(s);
     ui = { root, button: q('.btn'), panel: q('.panel'), form: q('form'), input: q('input'), recent: q('.recent'),
       select: q('select'), me: q('.me'), canvas: q('canvas'), info: q('.info'),
-      start: q('.start'), globes: q('.globes'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'),
+      start: q('.start'), globes: q('.globes'), gline: q('.gline'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'),
       hud: q('.hud'), walk: q('.walk'), needle: q('.hud svg path'), move: q('.move'), hint: q('.hint'), step: q('.step'), prev: q('.prev'), done: q('.done'), jump: q('.more select'), thanks: q('.thanks') };
     const flip = () => { ui.hud.classList.toggle('up', !!saved.up); q('.flip').textContent = saved.up ? 'Move to bottom' : 'Move to top'; };
     flip();
@@ -1006,7 +1020,7 @@
     ui.start.onclick = () => { const g = guideFor(saved.map); if (!g) return; if (tour && tour.id === g.id) toggle(false); else begin(g.id); };
     ui.globes.onclick = () => { ui.gpanel.hidden = !ui.gpanel.hidden; if (!ui.gpanel.hidden) { globes(); if (key && Date.now() - checkedAt > 60000) check(); } };
     ui.refresh.onclick = check;
-    ui.forget.onclick = () => { key = ''; checkedAt = 0; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} ui.gstat.textContent = 'Key removed.'; globes(); };
+    ui.forget.onclick = () => { key = ''; checkedAt = 0; trouble = ''; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} ui.gstat.textContent = 'Key removed.'; globes(); };
     ui.keyform.onsubmit = (e) => {
       e.preventDefault(); const i = q('.keyform input'), k = i.value.trim();
       if (!KEYOK.test(k)) { ui.gstat.textContent = 'A Torn key is 16 letters and numbers.'; return; }
@@ -1065,6 +1079,7 @@
     guideDraw();
     if (!on) return;
     ui.gpanel.hidden = true;
+    if (key && Date.now() - checkedAt > 60000) check();
     const id = (tour && tour.map) || liveMap || saved.map || MAIN_MAP;
     if (saved.map !== id) { saved.map = id; save(); }
     if (!map || map.id !== id) loadMap(id); else { if (tour) centreStart(); describe(); draw(); }
