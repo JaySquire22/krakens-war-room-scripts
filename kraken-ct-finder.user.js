@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.6.0
+// @version      2.7.0
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -94,6 +94,7 @@
   // Doors whose other side depends on how far you've got: map id -> [door x, y, to x, y]
   const MORE_DOORS = { '68a5654a52906cc99901c34c': [[38, 54, 72, 117], [38, 54, 32, 91]] };
   async function begin(id) {
+    if (local(id)) return beginOrn(id);
     if (tourBusy) return;
     tourBusy = true;
     if (open) say('Loading walkthrough…');
@@ -154,7 +155,8 @@
     tour.i = Math.max(0, Math.min(tour.steps.length - 1, i));
     tour.leg = 0; tour.been = false; locate();
     if (nav) { nav.seenDoors.clear(); nav.key = ''; nav.path = null; }
-    saved.prog = Object.assign({}, saved.prog, { [tour.id]: tour.i }); save();
+    if (!local(tour.id)) saved.prog = Object.assign({}, saved.prog, { [tour.id]: tour.i });
+    save();
     guideDraw();
   }
   // Called every time you move
@@ -228,7 +230,7 @@
       move = n.to ? 'Go to ' + n.to.x + ', ' + n.to.y : 'Follow the text'; hint = 'Take a step so I can see where you are.';
     } else if (!n.to) { move = 'Follow the text'; hint = 'No fixed place for this one. Press Done after.'; }
     else if (n.stay || (tour.been && far(n.p, st.at) <= 1 + st.r)) {
-      move = '✓ You\u2019re here'; hint = fin ? 'Last step. Press Finish when you have the globe.' : n.stay ? 'Take your time. This step waits until you press Done.' : 'Do this step, then walk on or press Done.';
+      move = '✓ You\u2019re here'; hint = fin && !local(tour.id) ? 'Last step. Press Finish when you have the globe.' : n.stay ? 'Take your time. This step waits until you press Done.' : 'Do this step, then walk on or press Done.';
       if (!n.stay && far(n.p, st.at)) ang = Math.atan2(st.at.x - n.p.x, st.at.y - n.p.y);
     } else if (!far(n.p, n.to)) move = '✓ You\u2019re here';
     else {
@@ -253,9 +255,10 @@
       if (!i || tour.steps[i - 1].part !== s.part) { group = document.createElement('optgroup'); group.label = s.part; ui.jump.append(group); }
       group.append(new Option((i + 1) + '/' + tour.steps.length + '  ' + s.t.split('\n')[0], i));
     });
-    ui.thanks.textContent = 'Red button: tap for a step, double-tap to keep walking, tap again to stop or turn. ' + tour.name + ' guide by ' + tour.by + (tour.credit ? ', original by ' + tour.credit : '') + ' · Christmas Town Atlas';
+    ui.thanks.textContent = 'Red button: tap for a step, double-tap to keep walking, tap again to stop or turn. ' + (local(tour.id) ? '' : tour.name + ' guide by ' + tour.by + (tour.credit ? ', original by ' + tour.credit : '') + ' · Christmas Town Atlas');
   }
   function finish() {
+    if (local(tour.id)) { leave(); if (key) check(); return; }
     const n = GLOBES[tour.map], prog = Object.assign({}, saved.prog);
     delete prog[tour.id]; saved.prog = prog;
     if (n && !key) own.add(norm(n));
@@ -597,6 +600,7 @@
       const c = d.christmastown, names = c.snow_globes.map((g) => String(g.name)), known = new Set([...Object.values(GLOBES), 'Tree', 'Jail'].map(norm));
       own.clear(); names.forEach((n) => own.add(norm(n)));
       learnBonus(c.snow_globes); officialBonuses();
+      if (Array.isArray(c.ornaments)) { orn.clear(); c.ornaments.forEach((o) => orn.add(onorm(o.name))); }
       checkedAt = Date.now(); trouble = '';
       const t = c.today || {}, todo = [!t.santa_visited && 'Santa', !t.wheel_spun && 'the wheel', !t.present_picked && 'your present'].filter(Boolean);
       const odd = names.filter((n) => !known.has(norm(n)));
@@ -608,7 +612,7 @@
   }
   function globes() {
     if (!ui) return;
-    saved.own = [...own]; save();
+    saved.own = [...own]; save(); ornaments();
     const rows = maps.filter((m) => GLOBES[m.id]).sort((a, b) => {
       const x = EFFORT[a.id], y = EFFORT[b.id];
       return has(GLOBES[a.id]) - has(GLOBES[b.id]) || !x - !y || (x && y ? (y[3] - x[3]) * (saved.shortFirst ? -1 : 1) : 0);
@@ -640,6 +644,75 @@
       row.append(a, t); ui.list.append(row);
     }
   }
+  /* ---------- ornaments ---------- */
+  // Name, bonus %, x, y, where, tip. Tents and the shop are all on the main Christmas Town map
+  const TENTS = [
+    ['Rope', 3, 82, 25, 'Hangman', 'Solve 1 word.'], ['Wreath', 3, 97, 6, 'Christmas Wreath', 'Find 35 of the 42 decorations.'],
+    ['Present', 3, 60, 24, 'Present Pick', 'Pick a present.'], ['Snowball', 3, 75, 27, 'Snowball Shooter', 'Clear 3 levels. Only hit the Grinch.'],
+    ['Cat', 3, 82, 5, 'Santa Claws', 'Clear 3 levels.'], ['Gingerbread', 3, 68, 28, 'Gingerbread Men', 'Catch 10.'],
+    ['Word', 3, 73, 11, 'Word Fixer', 'Clear 1 level.'], ['Typing', 3, 70, 4, 'Typocalypse', 'Type 5 words.'], ['Garland', 3, 76, 6, 'Garland Assemble', 'Finish the garland.'],
+  ];
+  const SHOP = [['Snowshoes', 5, 30], ['Skis', 5, 85], ['Snowboard', 5, 120], ['Sleigh', 5, 270], ['Snowmobile', 5, 495]];
+  const DROPS = [['T', 5], ['O', 5], ['R', 5], ['N', 5], ['Rifle', 4], ['Shotgun', 3], ['SMG', 2], ['Chainsaw', 2], ['Taser', 2], ['Sword', 2], ['Ninja Star', 2],
+    ['Handgun', 1], ['Grenade', 1], ['Dagger', 1], ['Axe', 1], ['Crowbar', 1], ['Shrooms', 1], ['Cannabis', 1], ['Brick', 1]];
+  const SHOP_AT = { x: 123, y: 63 };
+  const ALSO = { snowshoe: 'snowshoes', ski: 'skis', gingerbreadman: 'gingerbread', gingerbreadmen: 'gingerbread', wordnoel: 'word', noel: 'word', ninjastars: 'ninjastar' };
+  const onorm = (t) => { const k = String(t).toLowerCase().replace(/ornament/g, '').replace(/[^a-z]/g, ''); return ALSO[k] || k; };
+  const orn = new Set(Array.isArray(saved.orn) ? saved.orn : []);
+  const gotOrn = (n) => orn.has(onorm(n));
+  const local = (id) => /^orn/.test(String(id));
+  // A walkthrough made here rather than by the Atlas: 'orn' visits every tent you still need, 'orn:Rope' just the one, 'orn:shop' the shop
+  function ornSteps(id) {
+    const one = String(id).split(':')[1];
+    const step = (t, x, y) => ({ part: 'Ornaments', t, at: { x, y }, r: -1, raw: [], legs: [], areas: [], wait: true });
+    if (one === 'shop') {
+      const need = SHOP.filter((s) => !gotOrn(s[0]));
+      return [step('Ornaments Shop. ' + (need.length ? 'Still to buy: ' + need.map((s) => s[0] + ' (' + s[2] + ')').join(', ') + ' Christmas Bucks.' : 'You have all five speed ornaments.'), SHOP_AT.x, SHOP_AT.y)];
+    }
+    let left = TENTS.filter((t) => (one ? t[0] === one : !gotOrn(t[0]))), p = (!liveMap || liveMap === MAIN_MAP) && you ? you : { x: 80, y: 40 };
+    const out = [];
+    while (left.length) {   // nearest next
+      left.sort((a, b) => far(p, { x: a[2], y: a[3] }) - far(p, { x: b[2], y: b[3] }));
+      const t = left.shift(); p = { x: t[2], y: t[3] };
+      out.push(step(t[4] + ': win it for the ' + t[0] + ' ornament (+' + t[1] + '% item spawn).\nTo win: ' + t[5], t[2], t[3]));
+    }
+    return out;
+  }
+  function beginOrn(id) {
+    const steps = ornSteps(id);
+    if (!steps.length) return tell('You have all nine tent ornaments.', 'good');
+    tour = { id, map: MAIN_MAP, name: String(id) === 'orn' ? 'Ornament tents' : String(id) === 'orn:shop' ? 'Ornaments Shop' : id.split(':')[1] + ' ornament', steps, i: 0, leg: 0, been: false };
+    saved.tour = id; saved.target = null; last = null; save();
+    fillSteps(); toggle(false); guideDraw(); loadNav(tour.map);
+  }
+  function ornaments() {
+    if (!ui) return;
+    saved.orn = [...orn]; save();
+    ui.olist.textContent = '';
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+    const go = (text, id) => { const b = el('button', 'wide', text); b.type = 'button'; b.onclick = () => beginOrn(id); ui.olist.append(b); };
+    const group = (title, about, list, kind, line, act) => {
+      const have = list.filter((x) => gotOrn(x[0])), sum = (l) => l.reduce((t, x) => t + x[1], 0);
+      ui.olist.append(el('h3', '', title + ' · ' + have.length + '/' + list.length), el('p', 'perk', '+' + sum(have) + '% of +' + sum(list) + '% ' + kind), el('p', '', about));
+      return () => {
+        for (const x of [...list].sort((a, b) => gotOrn(a[0]) - gotOrn(b[0]))) {
+          const on = gotOrn(x[0]), row = el('div', 'row' + (on ? ' on' : '')), a = el(act ? 'button' : 'div', 'name'), t = el('button', 'tick', on ? '✓' : '');
+          a.append(el('b', '', x[0])); a.append(el('span', '', line(x)));
+          if (act) { a.type = 'button'; a.onclick = () => beginOrn(act(x)); }
+          t.type = 'button'; t.disabled = !!key; t.setAttribute('aria-label', x[0] + ' ornament collected'); t.setAttribute('aria-pressed', on);
+          t.onclick = () => { const k = onorm(x[0]); if (on) orn.delete(k); else orn.add(k); const y = ui.gpanel.scrollTop; ornaments(); ui.gpanel.scrollTop = y; };
+          row.append(a, t); ui.olist.append(row);
+        }
+      };
+    };
+    const a = group('Mini-game tents', 'Each tent gives its own ornament. It only counts on a game that also pays a Prize Coupon, and you get five of those a day, so play the tents you\u2019re missing first.', TENTS, 'item spawn', (x) => '+' + x[1] + '% · ' + x[4] + ' at ' + x[2] + ', ' + x[3] + ' · ' + x[5], (x) => 'orn:' + x[0]);
+    if (TENTS.some((x) => !gotOrn(x[0]))) go('Guide me round the ' + TENTS.filter((x) => !gotOrn(x[0])).length + ' I need', 'orn');
+    a();
+    const b = group('Ornaments Shop', 'Bought with Christmas Bucks. All five cost 1,000.', SHOP, 'walking speed', (x) => '+' + x[1] + '% speed · ' + x[2] + ' Christmas Bucks', () => 'orn:shop');
+    go('Guide me to the shop', 'orn:shop'); b();
+    group('Chests and Santa', 'Random drops, so there\u2019s no route to follow. Visit Santa every day, and open every chest you find. Bronze, silver and gold chests need a matching key; combination chests need a 3-digit code.', DROPS, 'item spawn', (x) => '+' + x[1] + '% item spawn')();
+  }
+
   function offer() {
     if (!ui) return;
     const g = guideFor(saved.map), on = tour && g && tour.id === g.id;
@@ -1013,7 +1086,7 @@
     if (!bar || Date.now() < barNote) return;
     bar.label.style.whiteSpace = '';
     const w = t && me && way(me, t);
-    bar.label.textContent = tour ? tour.name + ' · ' + perk(GLOBES[tour.map] || '') : w ? w.arrow + ' ' + t.x + ', ' + t.y + ' · ' + w.text.replace(' from you', '') : t ? '📍 ' + t.x + ', ' + t.y : 'Christmas Town Finder';
+    bar.label.textContent = tour ? tour.name + (local(tour.id) ? '' : ' · ' + perk(GLOBES[tour.map] || '')) : w ? w.arrow + ' ' + t.x + ', ' + t.y + ' · ' + w.text.replace(' from you', '') : t ? '📍 ' + t.x + ', ' + t.y : 'Christmas Town Finder';
   }
   function tick() {
     placeBar(); padShow();
@@ -1054,6 +1127,7 @@
         <button class="walk" type="button" hidden></button>
         <button class="stop" type="button" hidden>Exit walkthrough</button>
         <button class="globes" type="button">Snow globes and API key</button>
+        <button class="orn" type="button">Ornaments</button>
         <button class="clear" type="button" hidden>Clear the pinned spot</button>
         <button class="pad" type="button" role="switch"><span>Floating d-pad</span><span class="sw"></span></button>
         <button class="home" type="button">Put the d-pad back in its corner</button>
@@ -1064,7 +1138,8 @@
     const act = (sel, fn) => { q(sel).onclick = () => { menu(false); fn(); }; };
     bar.top.onclick = () => menu(bar.list.hidden);
     act('.find', () => toggle(true));
-    act('.globes', () => { toggle(true); ui.globes.onclick(); });
+    act('.globes', () => { toggle(true); ui.tab(false); ui.globes.onclick(); });
+    act('.orn', () => { toggle(true); ui.tab(true); ui.globes.onclick(); });
     act('.walk', () => { const g = guideFor(liveMap || saved.map); if (g) begin(g.id); });
     act('.stop', leave);
     act('.clear', () => { saved.target = null; save(); badge(); });
@@ -1160,6 +1235,9 @@
   #kctf .row .name span{display:block;font-size:14px;color:#b3c2cf}
   #kctf .row .name .effort{display:flex;align-items:center;gap:8px;margin-top:3px}
   #kctf .meter{display:inline-flex;gap:3px;flex:none} #kctf .meter i{width:14px;height:9px;border-radius:2px;background:#33475a} #kctf .meter .fill{background:#ff4a52}
+  #kctf .tabs{display:flex;gap:6px;margin:0 0 10px} #kctf .tabs button{flex:1;height:44px;border:1px solid #4b6076;border-radius:8px;background:none;color:#dbe6ef;font-size:16px;font-weight:700;cursor:pointer} #kctf .tabs [aria-pressed=true]{background:#c4252f;border-color:#c4252f;color:#fff}
+  #kctf .olist h3{margin:18px 0 2px;font-size:19px} #kctf .olist .perk{color:#8fe0a8;font-weight:700;margin:0 0 4px}
+  #kctf .olist .wide{width:100%;min-height:46px;margin:2px 0 8px;border:0;border-radius:8px;background:#c4252f;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
   #kctf .row .name .perk{color:#8fe0a8;font-weight:700}
   #kctf .prize{margin:0 12px 8px;font-size:15px;color:#8fe0a8;font-weight:700}
   #kctf .row .tick{flex:none;width:44px;height:44px;border-radius:22px;border:1px solid #4b6076;background:none;font-size:20px;color:#0f1822}
@@ -1200,12 +1278,12 @@
         <div class="mapbox"><canvas></canvas><div class="zoom">
           <button type="button" data-z="1.6" aria-label="Zoom in">+</button><button type="button" data-z="0.625" aria-label="Zoom out">−</button>
           <button type="button" data-z="fit" aria-label="Show whole map">⤢</button></div>
-          <div class="gpanel" hidden><p class="gstat" aria-live="polite">Tap a circle to tick off a globe, or add your key to fill these in from Torn.</p>
+          <div class="gpanel" hidden><div class="tabs" role="group" aria-label="What to show"><button class="tg" type="button">Snow globes</button><button class="to" type="button">Ornaments</button></div><p class="gstat" aria-live="polite">Tap a circle to tick off a globe, or add your key to fill these in from Torn.</p>
             <form class="bar keyform"><input type="password" autocomplete="off" placeholder="Torn API key" aria-label="Torn API key"><button type="submit">Check</button></form>
-            <p class="keynote"><a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&amp;title=CT%20Finder&amp;user=christmastown" target="_blank" rel="noopener">Make a key</a>. Minimal access is enough. It is kept only on this device, sent only to Torn, and used only to read your Christmas Town inventory and Torn\u2019s list of globe bonuses.</p>
+            <p class="keynote"><a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&amp;title=CT%20Finder&amp;user=christmastown" target="_blank" rel="noopener">Make a key</a>. Minimal access is enough. It is kept only on this device, sent only to Torn, and used only to read your Christmas Town inventory (globes and ornaments) and Torn\u2019s list of globe bonuses.</p>
             <div class="bar"><button class="sort" type="button" aria-label="Change the order"></button><button class="refresh" type="button">Refresh</button><button class="forget" type="button">Forget key</button></div>
             <p class="gain"></p>
-            <div class="list"></div></div></div>
+            <div class="list"></div><div class="olist" hidden></div></div></div>
         <div class="info" aria-live="polite"></div>
         <p class="prize" hidden></p><button class="start" type="button" hidden></button>
         <div class="credit">Map and guides: <a href="https://xmastownatlas.felsync.dev" target="_blank" rel="noopener">Christmas Town Atlas</a> by Felsync [3921027]</div>
@@ -1220,7 +1298,7 @@
     const q = (s) => root.querySelector(s);
     ui = { root, pad: q('.pad'), panel: q('.panel'), form: q('form'), input: q('input'), recent: q('.recent'),
       select: q('select'), me: q('.me'), canvas: q('canvas'), info: q('.info'),
-      start: q('.start'), globes: q('.globes'), gline: q('.gline'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'), sort: q('.sort'), gain: q('.gain'), prize: q('.prize'),
+      start: q('.start'), globes: q('.globes'), gline: q('.gline'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'), sort: q('.sort'), gain: q('.gain'), olist: q('.olist'), tg: q('.tg'), to: q('.to'), prize: q('.prize'),
       hud: q('.hud'), walk: q('.walk'), needle: q('.hud svg path'), move: q('.move'), hint: q('.hint'), step: q('.step'), prev: q('.prev'), done: q('.done'), jump: q('.more select'), thanks: q('.thanks') };
     const flip = () => { ui.hud.classList.toggle('up', !!saved.up); q('.flip').textContent = saved.up ? 'Move to bottom' : 'Move to top'; };
     flip();
@@ -1234,6 +1312,11 @@
     ui.jump.onchange = () => { go(+ui.jump.value); q('.more').hidden = true; };
     ui.start.onclick = () => { const g = guideFor(saved.map); if (!g) return; if (tour && tour.id === g.id) toggle(false); else begin(g.id); };
     ui.globes.onclick = () => { ui.gpanel.hidden = !ui.gpanel.hidden; if (!ui.gpanel.hidden) { globes(); if (key && Date.now() - checkedAt > 60000) check(); } };
+    ui.tab = (o) => {
+      for (const e of [ui.list, ui.gain, ui.sort]) e.hidden = o;
+      ui.olist.hidden = !o; ui.tg.setAttribute('aria-pressed', !o); ui.to.setAttribute('aria-pressed', o); ui.gpanel.scrollTop = 0;
+    };
+    ui.tg.onclick = () => ui.tab(false); ui.to.onclick = () => ui.tab(true); ui.tab(false);
     ui.sort.onclick = () => { saved.shortFirst = !saved.shortFirst; globes(); };
     ui.refresh.onclick = check;
     ui.forget.onclick = () => { key = ''; checkedAt = 0; trouble = ''; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} tell('Key removed.'); globes(); };
