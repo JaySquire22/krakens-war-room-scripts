@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.2.2
+// @version      2.2.3
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -498,33 +498,50 @@
       : checkedAt ? (n ? '✅ = globe found. You have ' + n + ' of these.' : 'Torn says you don\u2019t have any of these globes yet.')
       : '';
   }
+  // kind: 'good', 'bad' or nothing, for the colour of the message box
+  function tell(text, kind) { ui.gstat.textContent = text; ui.gstat.className = 'gstat ' + (kind || ''); }
+  const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
+  let turn = 0;
+  // Asks Torn for your Christmas Town inventory, which lists the snow globes you own by name
   async function check() {
-    if (!key || checking) return;
-    checking = true; tickLine();
-    ui.gstat.textContent = 'Checking with Torn…';
-    try {
-      const url = 'https://api.torn.com/v2/user/christmastown?comment=ct-finder&key=' + encodeURIComponent(key);
-      let d;
-      try { d = await (await realFetch.call(PW, url, { credentials: 'omit' })).json(); } catch (_) { try { d = await pdaGet(url); } catch (__) { d = await gmGet(url); } }
-      if (d.error) {
-        const c = d.error.code, pda = fromPda;
-        if ([2, 16, 18].includes(c)) {   // this key won't do, so ask for one that will
-          key = ''; fromPda = false;
-          if (!pda) try { localStorage.removeItem(STORE + 'Key'); } catch (_) {}
-        }
-        ui.gstat.textContent = pda && !key ? 'Torn PDA\u2019s own key isn\u2019t allowed to read Christmas Town. Add a Minimal key here, or tap the circles yourself.'
-          : c === 2 ? 'Torn doesn\u2019t recognise that key.' : c === 16 ? 'That key can\u2019t read Christmas Town. Use a Minimal key.' : 'Torn said: ' + d.error.error;
-        trouble = ui.gstat.textContent;
-      } else {
-        const c = d.christmastown;
-        own.clear(); c.snow_globes.forEach((g) => own.add(norm(g.name)));
-        checkedAt = Date.now(); trouble = '';
-        if (!fromPda) try { localStorage.setItem(STORE + 'Key', key); } catch (_) {}
-        const t = c.today || {}, todo = [!t.santa_visited && 'Santa', !t.wheel_spun && 'the wheel', !t.present_picked && 'your present'].filter(Boolean);
-        ui.gstat.textContent = 'Up to date. ' + (todo.length ? 'Still to do today: ' + todo.join(', ') + '.' : 'Santa, wheel and present all done today.');
+    if (!key) return;
+    const mine = ++turn;   // a newer check always replaces an older one that is still waiting
+    checking = true; tickLine(); tell('Checking with Torn…');
+    const url = 'https://api.torn.com/v2/user/christmastown?comment=ct-finder&key=' + encodeURIComponent(key);
+    let d = null;
+    for (const ask of [() => realFetch.call(PW, url, { credentials: 'omit', cache: 'no-store' }).then((q) => q.json()), () => pdaGet(url), () => gmGet(url)]) {
+      try { d = await within(ask(), 12000); if (d && (d.error || d.christmastown)) break; d = null; } catch (_) {}
+      if (mine !== turn) return;
+    }
+    if (mine !== turn) return;
+    checking = false;
+    if (!d) {
+      trouble = 'couldn\u2019t reach Torn.';
+      tell('Couldn\u2019t reach Torn, so nothing has been checked. Press Refresh to try again.', 'bad');
+    } else if (d.error) {
+      const c = d.error.code, pda = fromPda;
+      if ([2, 16, 18].includes(c)) {   // this key won't do, so ask for one that will
+        key = ''; fromPda = false;
+        if (!pda) try { localStorage.removeItem(STORE + 'Key'); } catch (_) {}
       }
-    } catch (_) { ui.gstat.textContent = 'Couldn\u2019t reach Torn. Your last saved ticks are shown.'; trouble = 'couldn\u2019t reach Torn.'; }
-    checking = false; globes();
+      trouble = c === 2 ? 'Torn doesn\u2019t recognise that key.' : c === 16 ? 'that key can\u2019t read Christmas Town.' : 'Torn said: ' + d.error.error;
+      tell(pda && !key ? 'Torn PDA\u2019s own key isn\u2019t allowed to read Christmas Town. Paste a Minimal key below, or tap the circles yourself.'
+        : c === 2 ? 'Torn doesn\u2019t recognise that key. Copy it again and paste the whole thing.'
+        : c === 16 ? 'Torn knows that key, but it isn\u2019t allowed to read Christmas Town. Make one with Minimal access.' : 'Torn said: ' + d.error.error + ' (error ' + c + ')', 'bad');
+    } else if (!Array.isArray(d.christmastown.snow_globes)) {
+      trouble = 'Torn changed its reply.';
+      tell('Your key works, but Torn\u2019s reply had no snow globe list in it, so the script needs an update.', 'bad');
+    } else {
+      const c = d.christmastown, names = c.snow_globes.map((g) => String(g.name)), known = new Set([...Object.values(GLOBES), 'Tree', 'Jail'].map(norm));
+      own.clear(); names.forEach((n) => own.add(norm(n)));
+      checkedAt = Date.now(); trouble = '';
+      const t = c.today || {}, todo = [!t.santa_visited && 'Santa', !t.wheel_spun && 'the wheel', !t.present_picked && 'your present'].filter(Boolean);
+      const odd = names.filter((n) => !known.has(norm(n)));
+      tell('✅ Key works. Torn lists ' + names.length + ' snow globe' + (names.length === 1 ? '' : 's') + ' for you' + (names.length ? ': ' + names.map((n) => n.replace(/\s*snow ?globe/i, '')).join(', ') : '') + '.'
+        + (odd.length ? ' Not matched to a map: ' + odd.join(', ') + '.' : '')
+        + (todo.length ? ' Still to do today: ' + todo.join(', ') + '.' : ' Santa, wheel and present all done today.'), 'good');
+    }
+    globes();
   }
   function globes() {
     if (!ui) return;
@@ -952,6 +969,8 @@
   #kctf [hidden]{display:none!important}
   #kctf .start{margin:0 12px 8px;height:46px;border:0;border-radius:8px;background:#c4252f;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
   #kctf .gpanel{position:absolute;inset:0;z-index:2;overflow-y:auto;background:#0f1822;padding:10px 12px 20px;font-size:15px;line-height:1.4}
+  #kctf .gpanel .gstat{border:1px solid #4b6076;border-radius:8px;padding:10px 12px;margin:0 0 10px;background:#1c2a38}
+  #kctf .gpanel .gstat.good{border-color:#4fc07a;background:#14301f} #kctf .gpanel .gstat.bad{border-color:#e05a62;background:#3a1518}
   #kctf .gpanel p{margin:0 0 8px} #kctf .gpanel a{color:#8fc7ff} #kctf .gpanel .bar{padding:0 0 8px}
   #kctf .row{display:flex;align-items:center;gap:10px;border-bottom:1px solid #2a3d50}
   #kctf .row .name{flex:1;min-height:54px;border:0;background:none;color:#fff;text-align:left;font-size:16px;padding:4px 0;cursor:pointer}
@@ -1027,12 +1046,17 @@
     ui.start.onclick = () => { const g = guideFor(saved.map); if (!g) return; if (tour && tour.id === g.id) toggle(false); else begin(g.id); };
     ui.globes.onclick = () => { ui.gpanel.hidden = !ui.gpanel.hidden; if (!ui.gpanel.hidden) { globes(); if (key && Date.now() - checkedAt > 60000) check(); } };
     ui.refresh.onclick = check;
-    ui.forget.onclick = () => { key = ''; checkedAt = 0; trouble = ''; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} ui.gstat.textContent = 'Key removed.'; globes(); };
-    ui.keyform.onsubmit = (e) => {
-      e.preventDefault(); const i = q('.keyform input'), k = i.value.trim();
-      if (!KEYOK.test(k)) { ui.gstat.textContent = 'A Torn key is 16 letters and numbers.'; return; }
-      key = k; fromPda = false; i.value = ''; check();
+    ui.forget.onclick = () => { key = ''; checkedAt = 0; trouble = ''; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} tell('Key removed.'); globes(); };
+    const box = q('.keyform input');
+    // Takes the key as soon as a whole one is in the box, so nothing depends on hitting the button with the keyboard open
+    const take = (pressed) => {
+      const found = box.value.match(/[A-Za-z0-9]+/g) || [], k = found.find((v) => v.length === 16), n = box.value.trim().length;
+      if (k) { key = k; fromPda = false; trouble = ''; try { localStorage.setItem(STORE + 'Key', k); } catch (_) {} box.value = ''; box.blur(); ui.gpanel.scrollTop = 0; globes(); check(); }
+      else if (pressed || n) tell(n ? 'That\u2019s ' + n + ' characters. A Torn key is 16 letters and numbers.' : 'The box is empty. Paste your key first.', pressed ? 'bad' : '');
     };
+    box.addEventListener('input', () => take(false));
+    ui.keyform.onsubmit = (e) => { e.preventDefault(); take(true); };
+    q('.keyform button').onclick = (e) => { e.preventDefault(); take(true); };
     ui.hud.addEventListener('keydown', (e) => e.stopPropagation());
 
     // Keep typing from also walking your character
