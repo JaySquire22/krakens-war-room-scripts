@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.5.0
+// @version      2.6.0
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -530,6 +530,21 @@
   const EFFORT = {"6949702ba97d1e63b80ac10e":[1980,70,5,2434],"5be8379b241ebe455993a48e":[1210,35,5,1435],"5db19d3b0bbda5ba2672c0db":[800,32,4,981],"5fff933ec57728037c0d6f79":[760,37,4,941],"68a5654a52906cc99901c34c":[440,45,4,867],"61c9b5b6afb19d541f0746f8":[520,29,3,662],"5fe0f7b0b77f506cf56dddda":[430,14,3,502],"61c618fdde77a73e6f726897":[400,20,3,497],"6508e6b190cd280ff30ba4ba":[410,11,3,491],"5ddbf72d9b1c9ed5a02db96b":[450,7,3,482],"5dcad3790bbda5818177f67a":[410,13,3,475],"5db1c849a86d0d10433ff89d":[390,11,3,444],"69502aeef99cf3b9d20b91c4":[230,7,2,266],"5fe73b1684282e491c4c917e":[120,17,2,204],"5dd407720bbda57f1c26faa9":[44,7,1,79],"61e05a61dfbf5c4f5d177792":[32,2,1,42]};
   const bars = (id) => (EFFORT[id] ? '■'.repeat(EFFORT[id][2]) + '□'.repeat(5 - EFFORT[id][2]) : '');
   const LENGTH = ['', 'Shortest', 'Short', 'Medium', 'Long', 'Longest'];
+  // What a globe gives you. Every one is +1% item spawn in 2026; Torn's own list replaces that when your key can read it
+  const bonus = (n) => (saved.bonus && saved.bonus[norm(n)]) || [1, 'item_spawn'];
+  const perk = (n) => { const [v, k] = bonus(n); return '+' + v + '% ' + (k === 'speed' ? 'walking speed' : 'item spawn'); };
+  function learnBonus(list) {
+    const b = Object.assign({}, saved.bonus);
+    for (const g of Array.isArray(list) ? list : []) if (isFinite(g.modifier) && g.modifier_type) b[norm(g.name)] = [Number(g.modifier), String(g.modifier_type)];
+    saved.bonus = b; save();
+  }
+  async function officialBonuses() {
+    if (saved.bonusAt && Date.now() - saved.bonusAt < 864e5) return;   // once a day is plenty
+    try {
+      const q = await within(realFetch.call(PW, 'https://api.torn.com/v2/torn/christmastown?comment=ct-finder&key=' + encodeURIComponent(key), { credentials: 'omit' }).then((x) => x.json()), 12000);
+      if (q.christmastown) { learnBonus(q.christmastown.snow_globes); saved.bonusAt = Date.now(); save(); globes(); offer(); }
+    } catch (_) { /* the figures already here still stand */ }
+  }
   // A key you've added yourself comes first. PDA's own key may not be allowed to read Christmas Town
   let key = '', fromPda = false;
   try { key = localStorage.getItem(STORE + 'Key') || ''; } catch (_) {}
@@ -581,6 +596,7 @@
     } else {
       const c = d.christmastown, names = c.snow_globes.map((g) => String(g.name)), known = new Set([...Object.values(GLOBES), 'Tree', 'Jail'].map(norm));
       own.clear(); names.forEach((n) => own.add(norm(n)));
+      learnBonus(c.snow_globes); officialBonuses();
       checkedAt = Date.now(); trouble = '';
       const t = c.today || {}, todo = [!t.santa_visited && 'Santa', !t.wheel_spun && 'the wheel', !t.present_picked && 'your present'].filter(Boolean);
       const odd = names.filter((n) => !known.has(norm(n)));
@@ -602,6 +618,8 @@
     ui.keyform.hidden = !!key; ui.keynote.hidden = !!key; ui.forget.hidden = !key || fromPda; ui.refresh.hidden = !key;
     for (const o of ui.select.options) { const m = maps.find((q) => q.id === o.value); if (m) o.textContent = (has(GLOBES[m.id]) ? '✅ ' : '') + m.name + (EFFORT[m.id] && !o.selected ? '  ' + bars(m.id) : ''); }
     tickLine();
+    const sum = (l) => l.reduce((t, m) => t + (bonus(GLOBES[m.id])[1] === 'item_spawn' ? bonus(GLOBES[m.id])[0] : 0), 0), got = sum(rows.filter((m) => has(GLOBES[m.id]))), all = sum(rows);
+    ui.gain.textContent = !rows.length ? '' : got === all ? 'You have the full +' + all + '% item spawn from these globes.' : 'Item spawn from these globes: +' + got + '% so far, +' + (all - got) + '% still to get. Bonuses are permanent.';
     ui.list.textContent = '';
     for (const m of rows) {
       const n = GLOBES[m.id], g = guideFor(m.id), row = document.createElement('div'), a = document.createElement('button'), t = document.createElement('button'), b = document.createElement('b'), s = document.createElement('span');
@@ -614,7 +632,8 @@
         for (let k = 0; k < 5; k++) { const c = document.createElement('i'); if (k < f[2]) c.className = 'fill'; i.append(c); }
         e.append(i, LENGTH[f[2]] + ' · about ' + f[0].toLocaleString('en-GB') + ' moves, ' + f[1] + ' steps');
       } else e.textContent = 'Not rated, no guide to count from';
-      a.append(e);
+      const z = document.createElement('span'); z.className = 'perk'; z.textContent = (has(n) ? 'You have ' : 'Gives ') + perk(n);
+      a.append(z, e);
       a.onclick = () => { ui.gpanel.hidden = true; saved.map = m.id; saved.target = null; save(); loadMap(m.id); };
       t.textContent = has(n) ? '✓' : ''; t.disabled = !!key; t.setAttribute('aria-label', n + ' collected'); t.setAttribute('aria-pressed', has(n));
       t.onclick = () => { if (has(n)) own.delete(norm(n)); else own.add(norm(n)); const y = ui.gpanel.scrollTop; globes(); ui.gpanel.scrollTop = y; };
@@ -625,6 +644,8 @@
     if (!ui) return;
     const g = guideFor(saved.map), on = tour && g && tour.id === g.id;
     ui.start.hidden = !g;
+    const n = GLOBES[saved.map]; ui.prize.hidden = !n;
+    if (n) ui.prize.textContent = n + ' globe: ' + perk(n) + (has(n) ? ' ✅ found' : '');
     if (g) ui.start.textContent = on ? 'Back to the live walkthrough' : ((saved.prog || {})[g.id] ? 'Carry on with the ' : 'Start the ') + short(g.title) + ' walkthrough';
   }
 
@@ -992,7 +1013,7 @@
     if (!bar || Date.now() < barNote) return;
     bar.label.style.whiteSpace = '';
     const w = t && me && way(me, t);
-    bar.label.textContent = tour ? 'Walkthrough: ' + tour.name : w ? w.arrow + ' ' + t.x + ', ' + t.y + ' · ' + w.text.replace(' from you', '') : t ? '📍 ' + t.x + ', ' + t.y : 'Christmas Town Finder';
+    bar.label.textContent = tour ? tour.name + ' · ' + perk(GLOBES[tour.map] || '') : w ? w.arrow + ' ' + t.x + ', ' + t.y + ' · ' + w.text.replace(' from you', '') : t ? '📍 ' + t.x + ', ' + t.y : 'Christmas Town Finder';
   }
   function tick() {
     placeBar(); padShow();
@@ -1139,6 +1160,8 @@
   #kctf .row .name span{display:block;font-size:14px;color:#b3c2cf}
   #kctf .row .name .effort{display:flex;align-items:center;gap:8px;margin-top:3px}
   #kctf .meter{display:inline-flex;gap:3px;flex:none} #kctf .meter i{width:14px;height:9px;border-radius:2px;background:#33475a} #kctf .meter .fill{background:#ff4a52}
+  #kctf .row .name .perk{color:#8fe0a8;font-weight:700}
+  #kctf .prize{margin:0 12px 8px;font-size:15px;color:#8fe0a8;font-weight:700}
   #kctf .row .tick{flex:none;width:44px;height:44px;border-radius:22px;border:1px solid #4b6076;background:none;font-size:20px;color:#0f1822}
   #kctf .row.on .tick{background:#eef3f7}
   #kctf .hud{position:fixed;left:8px;right:8px;bottom:8px;max-width:460px;margin:0 auto;z-index:999990;background:#0f1822f2;color:#eef3f7;border:1px solid #c4252f;border-radius:14px;padding:8px 10px;box-shadow:0 3px 14px rgba(0,0,0,.5)}
@@ -1179,11 +1202,12 @@
           <button type="button" data-z="fit" aria-label="Show whole map">⤢</button></div>
           <div class="gpanel" hidden><p class="gstat" aria-live="polite">Tap a circle to tick off a globe, or add your key to fill these in from Torn.</p>
             <form class="bar keyform"><input type="password" autocomplete="off" placeholder="Torn API key" aria-label="Torn API key"><button type="submit">Check</button></form>
-            <p class="keynote"><a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&amp;title=CT%20Finder&amp;user=christmastown" target="_blank" rel="noopener">Make a key</a>. Minimal access is enough. It is kept only on this device, sent only to Torn, and used only to read your Christmas Town inventory.</p>
+            <p class="keynote"><a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&amp;title=CT%20Finder&amp;user=christmastown" target="_blank" rel="noopener">Make a key</a>. Minimal access is enough. It is kept only on this device, sent only to Torn, and used only to read your Christmas Town inventory and Torn\u2019s list of globe bonuses.</p>
             <div class="bar"><button class="sort" type="button" aria-label="Change the order"></button><button class="refresh" type="button">Refresh</button><button class="forget" type="button">Forget key</button></div>
+            <p class="gain"></p>
             <div class="list"></div></div></div>
         <div class="info" aria-live="polite"></div>
-        <button class="start" type="button" hidden></button>
+        <p class="prize" hidden></p><button class="start" type="button" hidden></button>
         <div class="credit">Map and guides: <a href="https://xmastownatlas.felsync.dev" target="_blank" rel="noopener">Christmas Town Atlas</a> by Felsync [3921027]</div>
       </div>
       <div class="hud" role="region" aria-label="Walkthrough" hidden>
@@ -1196,7 +1220,7 @@
     const q = (s) => root.querySelector(s);
     ui = { root, pad: q('.pad'), panel: q('.panel'), form: q('form'), input: q('input'), recent: q('.recent'),
       select: q('select'), me: q('.me'), canvas: q('canvas'), info: q('.info'),
-      start: q('.start'), globes: q('.globes'), gline: q('.gline'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'), sort: q('.sort'),
+      start: q('.start'), globes: q('.globes'), gline: q('.gline'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'), sort: q('.sort'), gain: q('.gain'), prize: q('.prize'),
       hud: q('.hud'), walk: q('.walk'), needle: q('.hud svg path'), move: q('.move'), hint: q('.hint'), step: q('.step'), prev: q('.prev'), done: q('.done'), jump: q('.more select'), thanks: q('.thanks') };
     const flip = () => { ui.hud.classList.toggle('up', !!saved.up); q('.flip').textContent = saved.up ? 'Move to bottom' : 'Move to top'; };
     flip();
