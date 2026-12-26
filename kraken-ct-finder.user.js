@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.0.1
+// @version      2.0.2
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Read-only: never moves or clicks for you.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -34,7 +34,10 @@
   const MAIN_MAP = '5be8379b241ebe455993a48e';
   const STORE = 'krakenCtFinder';
   const COLOURS = {"Snow Patches":"f5f5f5fc","Ground":"bcc0c0ff","Area Ice Cave":"7fa7b5eb","Nature Trees":"82998740","Wall Hedge":"848e5d4c","Area Cave":"3f3d40e9","Indoor Walls":"7b533f21","Snow Edges":"f3f3f3ee","Indoor Carpets":"aba2afe8","Road":"7b7b7bfe","Paths":"cdd0d05c","River":"c8e4f1a6","Area Santa's Grotto":"87a69106","Decorations":"cfc6aa07","Snow Patches Transparent":"bfbfbf19","Area Farm":"ac967609","Area Graveyard":"dee0e0ff","Wall Stone":"aca6a061","Indoor Bathroom and Laundry":"595c5de3","Nature Flora":"4e8a6812","Wall Jail":"8775700c","Road Blocks":"c2bc8e13","Lighting":"c6c18e13","Wall Iron Railings":"7377780b","Minigame Stands":"484441c6","Indoor Living Room":"916c5a3d","Shops":"a7ddee1c","Indoor Lighting":"e3b3530a","Indoor Bedroom":"9b887329","Area Jail":"a57d6bb9","Indoor Kitchen":"bbaaa39b","Area Lake Site":"ada18a24","Indoor Home Office":"66725a26","Cliffs":"a29ea110","Bridge":"babbbc67","Wall Hedge Dark":"6f704946","Indoor Garden":"92615216","Wall Perimeter Fence":"91949714","Pub":"8b6e4815","Area Industrial":"9a947022","First Aid":"7d948416","Gates":"b2cfcd61","Area Carnival":"9f8c8431","Housing Worn":"9d898072","Seating":"8e8d871c","Random Stuff":"8d8c8355","Area Camp Site":"96867220","Area Park":"6673761e","Area Sawmill":"8d7a712e","Decorations Alphabet":"b58e5210","Vehicles":"5f4d592e","Signs":"a38d591c","Housing Fancy Brick":"9b8b8060","Housing Fancy Wood":"8f90906a","Housing Fancy Stone":"aca5a26a"};
-  const DETAIL = 7;        // px per square at which real artwork is drawn
+  // Pre-drawn maps, 16 px a square in 128-square blocks: id -> [file, left, top, columns, rows, blocks]
+  const SHEETS = {"5be8379b241ebe455993a48e":["a",0,512,4,6,[[1,1],[0,3],[1,2],[0,1],[3,0],[0,5],[1,3],[1,4],[3,1],[0,4],[2,0],[1,5],[3,4],[0,2],[3,3],[2,1]]],"6949702ba97d1e63b80ac10e":["b",0,512,6,5,[[3,3],[4,3],[4,4],[2,2],[0,3],[3,4],[3,2],[0,0],[2,3],[5,3],[0,4],[2,4],[1,4],[5,4],[4,2],[1,3]]],"5fff933ec57728037c0d6f79":["c",0,512,8,5,[[2,1],[2,0],[0,0],[6,0],[1,1],[1,2],[3,0],[4,1],[3,1],[1,0],[7,0],[4,0],[3,3],[2,2],[5,1],[3,4],[5,0],[0,1]]],"5fe0f7b0b77f506cf56dddda":["d",0,384,5,4,[[3,2],[2,1],[3,1],[1,0],[2,2],[0,3],[2,0],[1,1],[4,1],[3,3],[4,2]]],"61c618fdde77a73e6f726897":["e",0,512,6,8,[[5,7],[2,7],[0,0],[3,7],[0,7],[1,7],[4,7]]],"61c9b5b6afb19d541f0746f8":["f",256,128,4,3,[[1,2],[2,1],[1,1],[0,1],[2,2],[1,0],[0,0],[3,1],[2,0]]],"5dcad3790bbda5818177f67a":["g",0,128,2,2,[[0,0],[0,1],[1,1],[1,0]]],"5db19d3b0bbda5ba2672c0db":["h",0,512,2,5,[[0,3],[0,4],[1,4],[1,3],[0,0],[1,0]]],"61e05a61dfbf5c4f5d177792":["i",0,512,8,8,[[4,3],[0,0],[1,0],[1,7],[4,4],[7,3],[1,1],[0,7],[3,3],[0,1],[3,4],[7,4],[6,3],[6,4]]],"5db1c849a86d0d10433ff89d":["j",0,128,2,2,[[0,1],[0,0],[1,1],[1,0]]],"69502aeef99cf3b9d20b91c4":["k",256,128,4,2,[[2,0],[0,0],[1,0],[1,1],[0,1],[2,1],[3,0],[3,1]]],"5fadac5ca3778521ed06d5bb":["l",256,256,3,3,[[1,0],[2,1],[0,0],[1,2],[1,1],[2,2]]],"68a5654a52906cc99901c34c":["m",0,256,2,3,[[0,1],[1,1],[0,2],[1,2],[0,0]]],"5ddbf72d9b1c9ed5a02db96b":["n",0,128,2,2,[[0,1],[0,0],[1,1],[1,0]]],"5fe73b1684282e491c4c917e":["o",0,128,2,4,[[0,3],[0,1],[0,2],[0,0],[1,2]]],"6508e6b190cd280ff30ba4ba":["p",0,512,8,8,[[7,7],[7,0],[0,0],[0,7],[6,0]]],"5dd407720bbda57f1c26faa9":["q",0,128,2,2,[[1,1],[1,0],[0,1]]],"5f8f1fce15d0f81cb74d138d":["r",0,128,2,2,[[0,1],[1,1],[0,0],[1,0]]],"5f8db38fb7015a05a01b9312":["s",0,128,5,2,[[4,1],[0,1],[3,0],[3,1],[4,0]]]};
+  const SHEET_AT = ['https://cdn.jsdelivr.net/gh/JaySquire22/krakens-war-room-scripts@b30c74e24ada5c4e2ffd68c8f1dcac093380c5cf/ct-maps/', 'https://raw.githubusercontent.com/JaySquire22/krakens-war-room-scripts/main/ct-maps/'];
+  const DETAIL = 10;        // px per square at which real artwork is drawn
   const MIN_S = 0.25, MAX_S = 40, FIND_S = 14;
 
   /* ---------- saved settings ---------- */
@@ -493,6 +496,17 @@
     }
     return im.complete && im.naturalWidth ? im : null;
   }
+  const sheets = {};
+  function sheet(name, n) {
+    let im = sheets[name];
+    if (!im) {
+      im = sheets[name] = new Image(); n = n || 0;
+      im.onload = draw;
+      im.onerror = () => { if (n + 1 < SHEET_AT.length) { sheets[name] = null; sheet(name, n + 1); } };
+      im.src = SHEET_AT[n] + name + '.webp';
+    }
+    return im.complete && im.naturalWidth ? im : null;
+  }
   function paint() {
     if (!ui) return;
     const cv = ui.canvas, dpr = Math.min(PW.devicePixelRatio || 1, 2.5);
@@ -513,14 +527,24 @@
       const b = map.box;
       g.imageSmoothingEnabled = s < 2;
       g.drawImage(map.overview, sx(b.l), sy(b.t), (b.r - b.l) * s, (b.t - b.b) * s);
-      g.imageSmoothingEnabled = true;
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+      const sh = SHEETS[map.id];
+      if (sh) {
+        const [f, l, t0, c, r, blocks] = sh, w = 128 * s, all = sheet(f);
+        if (all) g.drawImage(all, sx(l), sy(t0), c * w, r * w);
+        if (s * dpr > 2.2) blocks.forEach(([i, j], k) => {
+          const x = sx(l + i * 128), y = sy(t0 - j * 128);
+          if (x > W || y > H || x + w < 0 || y + w < 0) return;
+          const im = sheet(f + k); if (im) g.drawImage(im, x, y, w, w);
+        });
+      }
       if (s >= DETAIL) {
         const x0 = view.x - W / 2 / s - 1, x1 = view.x + W / 2 / s + 1;
         const y0 = view.y - H / 2 / s - 1, y1 = view.y + H / 2 / s + 1;
         const seen = map.tiles.filter((t) => t[0] <= x1 && t[0] + t[2] >= x0 && t[1] >= y0 && t[1] - t[3] <= y1);
         const pics = seen.map((t) => picture(t[4]));
         // Swap to artwork once most of it has arrived, so half-loaded areas don't flicker
-        if (pics.filter(Boolean).length >= pics.length * 0.6) {
+        if (pics.filter(Boolean).length >= pics.length * (sh ? 0.98 : 0.6)) {
           g.fillStyle = '#16202b'; g.fillRect(0, 0, W, H);
           g.imageSmoothingEnabled = false;
           g.drawImage(map.ground, sx(b.l), sy(b.t), (b.r - b.l) * s, (b.t - b.b) * s);
@@ -530,6 +554,8 @@
             else { g.fillStyle = '#' + (COLOURS[map.pictures[t[4]].split('/').slice(-2)[0]] || '9aa3adb0'); g.fillRect(sx(t[0]), sy(t[1]), t[2] * s, t[3] * s); }
           });
         }
+      }
+      if (s >= 7) {
         g.strokeStyle = '#ff5fae'; g.lineWidth = 2;
         for (const e of map.entrances) g.strokeRect(sx(e.x) + 1, sy(e.y) + 1, s - 2, s - 2);
         for (const n of map.npcs) label(g, sx(n.x) + s / 2, sy(n.y) - 3, nice(n.name), W, H);
@@ -609,6 +635,8 @@
     if (!t) { if (map) say('Type a co-ordinate, or tap the map to read one.'); return; }
     const me = here(), out = [];
     if (me) { const w = way(me, t); out.push(w.arrow + ' ' + w.text); }
+    else if (you) { const m = maps.find((q) => q.id === liveMap); out.push('You\u2019re in ' + (m ? m.name : 'a different map') + ', so there\u2019s no direction to show'); }
+    else out.push('Can\u2019t see your position yet. Close this and take a step');
     if (map) {
       const b = map.bounds;
       if (b && (t.x < b.left || t.x > b.right || t.y > b.top || t.y < b.bottom)) out.push('Outside this map. Check the map name above.');
