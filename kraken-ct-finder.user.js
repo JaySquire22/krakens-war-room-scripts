@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.3.0
+// @version      2.4.0
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -217,7 +217,7 @@
   function guideDraw() {
     if (!ui) return;
     ui.hud.hidden = !tour || open;
-    ui.button.style.display = tour ? 'none' : '';
+    badge(); padShow();
     if (!tour) return;
     const st = tour.steps[tour.i], n = now(), legs = st.legs.length, fin = tour.i === tour.steps.length - 1;
     let ang = null, move, hint = '';
@@ -272,23 +272,24 @@
     if (tour && heading !== null) { const e = document.querySelector('.map-controls li.' + SIDES[heading]); if (e) e.classList.add('kctf-lit'); }
   }
   let tapping = Promise.resolve(), waiting = 0;
-  function press(e) {
-    if (!e.isTrusted || heading === null || waiting > 1) return;
+  function press(e, way) {
+    const dir = way === undefined ? heading : way;
+    if (!e.isTrusted || dir === null || waiting > 1) return;
     // The second tap of a double-tap keeps the first one's direction, even if you've just reached a corner
-    const t = Date.now(), h = t - held.t < 400 ? held.h : heading; held = { h, t };
+    const t = Date.now(), h = way === undefined && t - held.t < 400 ? held.h : dir; held = { h, t };
     // Let go of one tap before starting the next, as a finger would
     waiting++; tapping = tapping.then(() => tapMap(h, t)).then(() => { waiting--; }, () => { waiting--; });
   }
   async function tapMap(h, t) {
     const root = document.querySelector('#christmastownroot'), me = document.querySelector('#world .svgImageWrap.you') || document.querySelector('.svgImageWrap.you');
     const b = me && me.getBoundingClientRect();
-    if (!root || !b || !b.width) { ui.hint.textContent = 'Can\u2019t find you on Torn\u2019s map, so tap the map itself.'; return; }
+    if (!root || !b || !b.width) { note('Can\u2019t find you on Torn\u2019s map, so tap the map itself.'); return; }
     const size = b.width > 12 && b.width < 130 ? b.width : 30;
     const x = b.left + b.width / 2 + DIRS[h][0] * size * 1.3, y = b.top + b.height / 2 - DIRS[h][1] * size * 1.3;
     ui.root.style.pointerEvents = 'none'; ui.hud.style.pointerEvents = 'none';
     const el = document.elementFromPoint(x, y);
     ui.root.style.pointerEvents = ''; ui.hud.style.pointerEvents = '';
-    if (!el || !root.contains(el)) { ui.hint.textContent = 'Scroll so your character is on screen, then press again.'; return; }
+    if (!el || !root.contains(el)) { note('Scroll so your character is on screen, then press again.'); return; }
     const o = { clientX: x, clientY: y, bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, pointerType: 'touch', isPrimary: true };
     let finger = null;
     try { finger = new Touch({ identifier: t, target: el, clientX: x, clientY: y, pageX: x + scrollX, pageY: y + scrollY }); } catch (_) {}
@@ -969,9 +970,13 @@
   function badge() {
     if (!ui) return;
     const t = saved.target, me = here();
-    ui.button.textContent = t ? (me ? way(me, t).arrow + ' ' : '📍 ') + t.x + ', ' + t.y : '📍 Find';
+    if (!bar || Date.now() < barNote) return;
+    bar.label.style.whiteSpace = '';
+    const w = t && me && way(me, t);
+    bar.label.textContent = tour ? 'Walkthrough: ' + tour.name : w ? w.arrow + ' ' + t.x + ', ' + t.y + ' · ' + w.text.replace(' from you', '') : t ? '📍 ' + t.x + ', ' + t.y : 'Christmas Town Finder';
   }
   function tick() {
+    placeBar(); padShow();
     const p = domPos() || netPos;
     if (tour) lightUp();
     if (tour && !open && you && (!world || !world.isConnected)) guideDraw();   // Torn redrew its map
@@ -981,11 +986,110 @@
     if (open && map) { describe(); draw(); }
   }
 
+  /* ---------- the bar above the map, its menu, and the d-pad ---------- */
+  let bar = null, barNote = 0;
+  const pad = () => saved.pad !== false;
+  const BAR_CSS = `
+  :host{all:initial;display:block;clear:both;width:100%;font-family:Arial,sans-serif}
+  *{box-sizing:border-box;font-family:inherit} [hidden]{display:none!important}
+  .wrap{background:#16222e;border:1px solid #000;border-bottom:2px solid #c4252f;color:#eef3f7}
+  .top{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:0 6px 0 12px;border:0;background:none;color:inherit;font-size:15px;text-align:left;cursor:pointer}
+  .label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
+  .cog{flex:none;padding:8px 12px;border-radius:7px;background:#c4252f;color:#fff;font-size:14px;font-weight:700}
+  .list{border-top:1px solid #33475a;padding:4px 12px 8px}
+  .list button{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:46px;padding:4px 0;border:0;border-bottom:1px solid #2a3d50;background:none;color:#eef3f7;font-size:16px;text-align:left;cursor:pointer}
+  .list button:last-of-type{border-bottom:0}
+  .sw{flex:none;width:48px;height:26px;border-radius:13px;background:#b3202a;position:relative}
+  .sw::after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff}
+  [aria-checked=true] .sw{background:#2f9e57} [aria-checked=true] .sw::after{left:25px}
+  .tip{margin:6px 0 0;font-size:13px;line-height:1.35;color:#b8c7d4}
+  :focus-visible{outline:3px solid #ffd34d;outline-offset:-2px}`;
+  function makeBar() {
+    const host = document.createElement('div'); host.id = 'kctfbar';
+    const r = host.attachShadow({ mode: 'open' });
+    r.innerHTML = `<style>${BAR_CSS}</style><div class="wrap">
+      <button class="top" type="button" aria-expanded="false"><span class="label"></span><span class="cog">☰ Menu</span></button>
+      <div class="list" hidden>
+        <button class="find" type="button">Find a co-ordinate</button>
+        <button class="walk" type="button" hidden></button>
+        <button class="stop" type="button" hidden>Exit walkthrough</button>
+        <button class="globes" type="button">Snow globes and API key</button>
+        <button class="clear" type="button" hidden>Clear the pinned spot</button>
+        <button class="pad" type="button" role="switch"><span>Floating d-pad</span><span class="sw"></span></button>
+        <button class="home" type="button">Put the d-pad back in its corner</button>
+        <p class="tip">D-pad: tap an arrow for one step, double-tap to keep walking that way, tap once to stop. Drag the middle to move it. It hides during a walkthrough.</p>
+      </div></div>`;
+    const q = (s) => r.querySelector(s);
+    bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad') };
+    const act = (sel, fn) => { q(sel).onclick = () => { menu(false); fn(); }; };
+    bar.top.onclick = () => menu(bar.list.hidden);
+    act('.find', () => toggle(true));
+    act('.globes', () => { toggle(true); ui.globes.onclick(); });
+    act('.walk', () => { const g = guideFor(liveMap || saved.map); if (g) begin(g.id); });
+    act('.stop', leave);
+    act('.clear', () => { saved.target = null; save(); badge(); });
+    bar.pad.onclick = () => { saved.pad = !pad(); save(); showMenu(); padShow(); };
+    act('.home', () => { saved.padAt = null; saved.pad = true; save(); padShow(); });
+  }
+  function menu(on) {
+    bar.list.hidden = !on; bar.top.setAttribute('aria-expanded', on);
+    if (!on) return;
+    showMenu();
+    loadIndex().then(showMenu).catch(() => {});
+  }
+  function showMenu() {
+    const g = guideFor(liveMap || saved.map || MAIN_MAP);
+    bar.walk.hidden = !g || !!tour; bar.stop.hidden = !tour; bar.clear.hidden = !saved.target;
+    if (g) bar.walk.textContent = ((saved.prog || {})[g.id] ? 'Carry on with the ' : 'Start the ') + short(g.title) + ' walkthrough';
+    bar.pad.setAttribute('aria-checked', pad());
+  }
+  // Keeps the bar directly above the map, putting it back if Torn redraws the page
+  function placeBar() {
+    if (!ui) return;
+    if (!bar) { makeBar(); badge(); }
+    const box = document.querySelector('.user-map-container'), root = document.querySelector('#christmastownroot');
+    const row = box && box.parentNode && /flex|grid/.test(getComputedStyle(box.parentNode).display);
+    if (box && row) { if (box.firstChild !== bar.host) box.prepend(bar.host); }
+    else { const spot = box || root; if (spot && spot.previousElementSibling !== bar.host) spot.before(bar.host); }
+  }
+  function note(text) {   // something went wrong with a press: say so where they're looking
+    if (tour) { ui.hint.textContent = text; return; }
+    if (!bar) return;
+    barNote = Date.now() + 4000; bar.label.textContent = text; bar.label.style.whiteSpace = 'normal';
+    setTimeout(badge, 4050);
+  }
+
+  function padShow() {
+    if (!ui) return;
+    const on = pad() && !tour && !open && !!document.querySelector('.svgImageWrap.you');
+    ui.pad.hidden = !on;
+    if (!on) return;
+    const w = ui.pad.offsetWidth, h = ui.pad.offsetHeight, a = saved.padAt || { x: innerWidth - w - 10, y: innerHeight - h - 120 };
+    ui.pad.style.left = Math.max(4, Math.min(innerWidth - w - 4, a.x)) + 'px';
+    ui.pad.style.top = Math.max(4, Math.min(innerHeight - h - 4, a.y)) + 'px';
+  }
+  function padReady() {
+    ui.pad.querySelectorAll('[data-d]').forEach((b) => { b.onclick = (e) => press(e, +b.dataset.d); });
+    const grip = ui.pad.querySelector('.grip'); let from = null;
+    grip.addEventListener('pointerdown', (e) => {
+      const r = ui.pad.getBoundingClientRect(); from = { x: e.clientX - r.left, y: e.clientY - r.top };
+      try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+      e.preventDefault();
+    });
+    grip.addEventListener('pointermove', (e) => { if (from) { saved.padAt = { x: e.clientX - from.x, y: e.clientY - from.y }; padShow(); } });
+    const end = () => { if (!from) return; from = null; const r = ui.pad.getBoundingClientRect(); if (saved.padAt) saved.padAt = { x: r.left, y: r.top }; save(); };
+    grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
+    window.addEventListener('resize', padShow);
+  }
+
   /* ---------- panel ---------- */
   const CSS = `
   #kctf{all:initial;font-family:Arial,sans-serif}
   #kctf *{box-sizing:border-box;font-family:inherit}
-  #kctf .btn{position:fixed;left:10px;bottom:84px;z-index:999990;border:2px solid #fff;border-radius:24px;background:#b3202a;color:#fff;font-size:16px;font-weight:700;padding:0 16px;height:46px;box-shadow:0 2px 8px rgba(0,0,0,.45);cursor:pointer}
+  #kctf .pad{position:fixed;z-index:999980;display:grid;grid-template-columns:repeat(3,46px);gap:3px;padding:5px;border-radius:16px;background:rgba(15,24,34,.55);touch-action:none;user-select:none;-webkit-user-select:none}
+  #kctf .pad button{width:46px;height:46px;padding:0;border:0;border-radius:10px;background:rgba(196,37,47,.88);cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  #kctf .pad button:active{background:#7d1219} #kctf .pad svg{width:26px;height:26px;margin:auto;display:block;pointer-events:none}
+  #kctf .pad .grip{display:flex;align-items:center;justify-content:center;border-radius:10px;background:rgba(15,24,34,.85);color:#fff;font-size:24px;cursor:move;touch-action:none}
   #kctf .panel{position:fixed;inset:0;z-index:999999;display:none;flex-direction:column;background:#0f1822;color:#eef3f7}
   #kctf .panel.on{display:flex}
   #kctf form{margin:0}
@@ -1041,7 +1145,8 @@
     const root = document.createElement('div');
     root.id = 'kctf';
     root.innerHTML = `<style>${CSS}</style>
-      <button class="btn" type="button">📍 Find</button>
+      <div class="pad" role="group" aria-label="Walking d-pad" hidden>${[7, 0, 1, 6, -1, 2, 5, 4, 3].map((d) => d < 0 ? '<div class="grip" title="Drag to move">✥</div>'
+        : `<button type="button" data-d="${d}" aria-label="Walk ${['up', 'up and right', 'right', 'down and right', 'down', 'down and left', 'left', 'up and left'][d]}"><svg viewBox="-12 -12 24 24" aria-hidden="true"><path transform="rotate(${d * 45})" d="M0-8 7 1H2.5V8H-2.5V1H-7Z" fill="#fff"/></svg></button>`).join('')}</div>
       <div class="panel" role="dialog" aria-label="Christmas Town finder">
         <form class="bar"><input type="text" autocomplete="off" enterkeyhint="search" placeholder="e.g. 77, 48" aria-label="Co-ordinate">
           <button class="go" type="submit">Find</button><button class="x" type="button" aria-label="Close">✕</button></form>
@@ -1068,7 +1173,7 @@
       </div>`;
     document.body.appendChild(root);
     const q = (s) => root.querySelector(s);
-    ui = { root, button: q('.btn'), panel: q('.panel'), form: q('form'), input: q('input'), recent: q('.recent'),
+    ui = { root, pad: q('.pad'), panel: q('.panel'), form: q('form'), input: q('input'), recent: q('.recent'),
       select: q('select'), me: q('.me'), canvas: q('canvas'), info: q('.info'),
       start: q('.start'), globes: q('.globes'), gline: q('.gline'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'),
       hud: q('.hud'), walk: q('.walk'), needle: q('.hud svg path'), move: q('.move'), hint: q('.hint'), step: q('.step'), prev: q('.prev'), done: q('.done'), jump: q('.more select'), thanks: q('.thanks') };
@@ -1078,7 +1183,7 @@
     q('.dots').onclick = () => { q('.more').hidden = !q('.more').hidden; };
     q('.exit').onclick = () => { q('.more').hidden = true; leave(); };
     q('.full').onclick = () => { saved.map = tour.map; save(); toggle(true); };
-    ui.walk.onclick = press;
+    ui.walk.onclick = (e) => press(e);
     ui.prev.onclick = () => go(tour.i - 1);
     ui.done.onclick = () => (tour.i === tour.steps.length - 1 ? finish() : go(tour.i + 1));
     ui.jump.onchange = () => { go(+ui.jump.value); q('.more').hidden = true; };
@@ -1100,7 +1205,7 @@
 
     // Keep typing from also walking your character
     for (const ev of ['keydown', 'keyup', 'keypress']) ui.panel.addEventListener(ev, (e) => { if (e.key === 'Escape' && ev === 'keydown') toggle(false); e.stopPropagation(); });
-    ui.button.onclick = () => toggle(true);
+    padReady();
     q('.x').onclick = () => toggle(false);
     ui.form.onsubmit = (e) => {
       e.preventDefault();
