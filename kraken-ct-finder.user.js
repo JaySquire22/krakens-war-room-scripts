@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.0.2
+// @version      2.0.3
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Read-only: never moves or clicks for you.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -218,6 +218,7 @@
   }
 
   /* The route on Torn's own map: things there sit at left = x * 30, top = -y * 30 inside .objects-layer */
+  const RED = '#ff2d35', ARROW = 'M0-12 9 0H3.5V11H-3.5V0H-9Z';
   let world = null;
   const NS = 'http://www.w3.org/2000/svg';
   function worldHide() { if (world) world.style.display = 'none'; }
@@ -235,17 +236,19 @@
     const c = (v, up) => (up ? -v : v) * 30 + 15;
     const add = (tag, a) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); world.appendChild(e); };
     const line = (pts, w, col) => add('polyline', { points: pts.map((q) => c(q.x) + ',' + c(q.y, 1)).join(' '), fill: 'none', stroke: col, 'stroke-width': w, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
-    for (const [x, y, w, h] of st.areas) add('rect', { x: x * 30, y: -y * 30, width: w * 30, height: h * 30, fill: '#ffd34d66', stroke: '#0a121a', 'stroke-width': 3 });
+    for (const [x, y, w, h] of st.areas) add('rect', { x: x * 30, y: -y * 30, width: w * 30, height: h * 30, fill: '#ff2d3533', stroke: RED, 'stroke-width': 2 });
     const rest = st.legs.slice(tour.leg);
     // Separate runs, so a gap in the route isn't joined up
     const runs = [];
     rest.forEach((l, i) => { if (!i || rest[i - 1][2] !== l[0] || rest[i - 1][3] !== l[1]) runs.push([i || n.lost ? { x: l[0], y: l[1] } : n.p]); runs[runs.length - 1].push({ x: l[2], y: l[3] }); });
-    for (const r of runs) { line(r, 10, '#0a121acc'); line(r, 6, '#ffd34d'); }
+    for (const r of runs) { line(r, 4.5, '#ffffff99'); line(r, 2.5, RED); }
+    // A small arrow beside you, pointing the way
     if (n.to && far(n.p, n.to)) {
-      line([n.p, n.to], 12, '#0a121a'); line([n.p, n.to], 7, '#ff8a1f');
-      add('path', { d: 'M0-15 14 11H-14Z', fill: '#ff8a1f', stroke: '#0a121a', 'stroke-width': 3, transform: 'translate(' + c(n.to.x) + ' ' + c(n.to.y, 1) + ') rotate(' + Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y) * 180 / Math.PI + ')' });
+      const a = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y);
+      add('path', { d: ARROW, fill: RED, stroke: '#1a0506', 'stroke-width': 1.6, 'stroke-linejoin': 'round',
+        transform: 'translate(' + (c(n.p.x) + Math.sin(a) * 40) + ' ' + (c(n.p.y, 1) - Math.cos(a) * 40) + ') rotate(' + a * 180 / Math.PI + ')' });
     }
-    if (st.at) add('circle', { cx: c(st.at.x), cy: c(st.at.y, 1), r: 17, fill: 'none', stroke: '#e0242f', 'stroke-width': 5 });
+    if (st.at) add('circle', { cx: c(st.at.x), cy: c(st.at.y, 1), r: 12, fill: 'none', stroke: RED, 'stroke-width': 2.5 });
   }
 
   /* ---------- snow globes ---------- */
@@ -567,11 +570,15 @@
       const st = tour.steps[tour.i], n = now(), h = s / 2;
       const line = (a, w, c) => { g.lineWidth = w; g.strokeStyle = c; g.beginPath(); g.moveTo(sx(a[0]) + h, sy(a[1]) + h); g.lineTo(sx(a[2]) + h, sy(a[3]) + h); g.stroke(); };
       g.lineCap = 'round';
-      for (const [x, y, w, k] of st.areas) { g.fillStyle = '#ffd34d66'; g.fillRect(sx(x), sy(y), w * s, k * s); }
-      st.legs.forEach((a) => line(a, 7, '#0a121a'));
-      st.legs.forEach((a, i) => line(a, 4, i < tour.leg ? '#8494a3' : '#ffd34d'));
-      if (n.p && n.to) { line([n.p.x, n.p.y, n.to.x, n.to.y], 9, '#0a121a'); line([n.p.x, n.p.y, n.to.x, n.to.y], 5, '#ff8a1f'); }
-      if (st.at) { g.beginPath(); g.arc(sx(st.at.x) + h, sy(st.at.y) + h, 10, 0, 7); g.lineWidth = 4; g.strokeStyle = '#e0242f'; g.stroke(); }
+      for (const [x, y, w, k] of st.areas) { g.fillStyle = '#ff2d3540'; g.fillRect(sx(x), sy(y), w * s, k * s); }
+      st.legs.forEach((a) => line(a, 4.5, '#ffffffb0'));
+      st.legs.forEach((a, i) => line(a, 2.5, i < tour.leg ? '#8494a3' : RED));
+      if (n.p && n.to && far(n.p, n.to)) {
+        const a = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y);
+        g.save(); g.translate(sx(n.p.x) + h + Math.sin(a) * 28, sy(n.p.y) + h - Math.cos(a) * 28); g.rotate(a);
+        const k = new Path2D(ARROW); g.fillStyle = RED; g.fill(k); g.lineWidth = 1.6; g.strokeStyle = '#1a0506'; g.stroke(k); g.restore();
+      }
+      if (st.at) { g.beginPath(); g.arc(sx(st.at.x) + h, sy(st.at.y) + h, 10, 0, 7); g.lineWidth = 2.5; g.strokeStyle = RED; g.stroke(); }
       g.lineCap = 'butt';
     }
     if (t && me) {
@@ -704,10 +711,10 @@
   #kctf .row .name span{display:block;font-size:14px;color:#b3c2cf}
   #kctf .row .tick{flex:none;width:44px;height:44px;border-radius:22px;border:1px solid #4b6076;background:none;font-size:20px;color:#0f1822}
   #kctf .row.on .tick{background:#eef3f7}
-  #kctf .hud{position:fixed;left:8px;right:8px;bottom:8px;max-width:460px;margin:0 auto;z-index:999990;background:#0f1822f2;color:#eef3f7;border:2px solid #ffd34d;border-radius:14px;padding:8px 10px;box-shadow:0 3px 14px rgba(0,0,0,.5)}
+  #kctf .hud{position:fixed;left:8px;right:8px;bottom:8px;max-width:460px;margin:0 auto;z-index:999990;background:#0f1822f2;color:#eef3f7;border:1px solid #c4252f;border-radius:14px;padding:8px 10px;box-shadow:0 3px 14px rgba(0,0,0,.5)}
   #kctf .hud.up{bottom:auto;top:8px}
   #kctf .hud .turn{display:flex;align-items:center;gap:12px;min-height:58px}
-  #kctf .hud svg{flex:none;width:56px;height:56px;background:#ffd34d;border-radius:50%}
+  #kctf .hud svg{flex:none;width:56px;height:56px;background:#fff;border-radius:50%}
   #kctf .hud .move{font-size:21px;font-weight:700;line-height:1.15} #kctf .hud .hint{font-size:13px;line-height:1.3;color:#c6d3de;margin-top:2px}
   #kctf .hud .step{font-size:15px;font-weight:700;line-height:1.3;white-space:pre-line;max-height:80px;overflow-y:auto;margin:6px 0}
   #kctf .hud .btns{display:flex;gap:6px} #kctf .hud .btns button{flex:1;height:44px;min-width:0;border:0;border-radius:8px;background:#2a3d50;color:#fff;font-size:15px;font-weight:700;padding:0;cursor:pointer}
@@ -743,7 +750,7 @@
         <div class="credit">Map and guides: <a href="https://xmastownatlas.felsync.dev" target="_blank" rel="noopener">Christmas Town Atlas</a> by Felsync [3921027]</div>
       </div>
       <div class="hud" role="region" aria-label="Walkthrough" hidden>
-        <div class="turn"><svg viewBox="-30 -30 60 60" aria-hidden="true"><path d="M0-20 14-2H5V19H-5V-2H-14Z" fill="#0f1822"/></svg><div aria-live="polite"><div class="move"></div><div class="hint"></div></div></div>
+        <div class="turn"><svg viewBox="-30 -30 60 60" aria-hidden="true"><path d="M0-20 14-2H5V19H-5V-2H-14Z" fill="#d81f2a"/></svg><div aria-live="polite"><div class="move"></div><div class="hint"></div></div></div>
         <div class="step"></div>
         <div class="btns"><button class="prev" type="button">Back</button><button class="done" type="button">Done</button><button class="full" type="button">Map</button><button class="dots" type="button" aria-label="More options">•••</button></div>
         <div class="more" hidden><select aria-label="Jump to step"></select><div class="btns" style="margin-top:6px"><button class="flip" type="button">Move to top</button><button class="exit" type="button">Exit walkthrough</button></div><div class="thanks"></div></div>
