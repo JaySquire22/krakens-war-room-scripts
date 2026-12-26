@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.2.3
+// @version      2.3.0
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -74,6 +74,25 @@
     }
     return out;
   }
+  // Steps that aren't over just because you got there: these wait for Done
+  const WAIT = /\b(every|until|till|repeatedly|any parsnip|gathered all)\b/i;
+  // Corrections to the Atlas guides, only applied while the step they fix still reads the same
+  function mend(id, steps) {
+    if (String(id) !== '7' || !steps[37] || steps[9].t !== 'Sleep again' || !/every glyph/.test(steps[37].t)) return null;
+    const g = steps[37];
+    g.t = 'Step on all six glyphs, then press Done.\nBlue fish · Red ruby · Green holly\nYellow parsnip · Purple 10 wood · Pink raisins\nIf one gives you a hint, that item is still missing.';
+    g.areas = [[15, 72, 1, 1], [17, 72, 1, 1], [15, 74, 1, 1], [17, 74, 1, 1], [15, 76, 1, 1], [17, 76, 1, 1]];
+    steps[5].t = 'Walk over every square of soil until it says you\u2019ve done all you can here'; steps[5].areas = [[70, 124, 5, 5]];
+    steps[12].t = 'Pick up any parsnip.\nIf the plants aren\u2019t grown yet, walk over them all, then go and sleep again.'; steps[12].areas = [[55, 98, 5, 5]];
+    const mk = (t, x, y, more) => Object.assign({ part: steps[8].part, t, at: { x, y }, r: 0, raw: [], legs: [], areas: [], wait: false }, more);
+    steps.splice(9, 0,
+      mk('Leave the house', 39, 117), mk('Go back to the greenhouse', 38, 54),
+      mk('Water the plants: walk over every one until it says you\u2019ve done all you can.\nStill bare soil? Finish planting it, then sleep.', 32, 96, { wait: true, areas: [[30, 98, 5, 5]] }),
+      mk('Leave the greenhouse', 32, 90), mk('Go back into the house', 45, 55));
+    return { from: 9, count: 5 };
+  }
+  // Doors whose other side depends on how far you've got: map id -> [door x, y, to x, y]
+  const MORE_DOORS = { '68a5654a52906cc99901c34c': [[38, 54, 72, 117], [38, 54, 32, 91]] };
   async function begin(id) {
     if (tourBusy) return;
     tourBusy = true;
@@ -86,10 +105,13 @@
       for (const p of g.parts) for (const s of p.steps) {
         const ok = s.x !== null && s.y !== null && isFinite(s.x) && isFinite(s.y);
         const raw = legsOf(s.arrows);
-        steps.push({ part: p.name || 'The route', t: String(s.t || ''), at: ok ? { x: s.x, y: s.y } : null, r: s.r || 0, raw, legs: quicker(id, steps.length, s.arrows) || raw, areas: s.areas || [] });
+        steps.push({ part: p.name || 'The route', t: String(s.t || ''), at: ok ? { x: s.x, y: s.y } : null, r: s.r || 0, raw, legs: quicker(id, steps.length, s.arrows) || raw, areas: s.areas || [], wait: WAIT.test(s.t || '') });
       }
+      const added = mend(id, steps);
       if (!steps.length) throw new Error('format');
-      const at = (saved.prog || {})[id] || 0;
+      let at = (saved.prog || {})[id] || 0;
+      // Someone part-way through when steps were added keeps their place
+      if (added && !(saved.mended || {})[id]) { if (at >= added.from) at += added.count; saved.mended = Object.assign({}, saved.mended, { [id]: 1 }); saved.prog = Object.assign({}, saved.prog, { [id]: at }); }
       tour = { id, map: g.mapIds[0], name: short(g.name), by: g.by && g.by.name, credit: g.credit, steps, i: Math.min(at, steps.length - 1), leg: 0, been: false };
       saved.tour = id; saved.target = null; last = null;
       locate(); save(); fillSteps(); toggle(false); guideDraw(); loadNav(tour.map);
@@ -131,6 +153,7 @@
   function go(i) {
     tour.i = Math.max(0, Math.min(tour.steps.length - 1, i));
     tour.leg = 0; tour.been = false; locate();
+    if (nav) { nav.seenDoors.clear(); nav.key = ''; nav.path = null; }
     saved.prog = Object.assign({}, saved.prog, { [tour.id]: tour.i }); save();
     guideDraw();
   }
@@ -140,13 +163,17 @@
     const p = walker(); if (!p) return guideDraw();
     const st = tour.steps[tour.i], next = tour.steps[tour.i + 1], ns = startOf(next);
     const jumped = last && far(last, p) > 3;
+    const before = last;
+    if (jumped) usedDoor(last, p);
     last = p;
     // An entrance has just dropped you where the next step begins
-    if (jumped && ns && far(p, ns) <= 3 && !(st.legs.length && nearest(p, 0).d <= 1)) return go(tour.i + 1);
+    if (jumped && !st.wait && ns && far(p, ns) <= 3 && !(st.legs.length && nearest(p, 0).d <= 1)) return go(tour.i + 1);
+    // This step was the door itself, and you're through it
+    if (jumped && !st.wait && next && !ns && st.at && nav && nav.doors.has(at(st.at.x, st.at.y)) && far(before, st.at) <= 1) return go(tour.i + 1);
     locate();
     if (st.at && tour.leg >= st.legs.length - 1 && far(p, st.at) <= 1 + st.r) tour.been = true;
     // You did this step and have set off along the next route
-    else if (tour.been && next && !jumped && far(p, st.at) >= 2 + st.r) {
+    else if (tour.been && !st.wait && next && !jumped && far(p, st.at) >= 2 + st.r) {
       if (ns) {
         const l = next.legs, on = l.some((a) => {
           const n = Math.max(Math.abs(a[2] - a[0]), Math.abs(a[3] - a[1]));
@@ -168,7 +195,7 @@
   function now() {
     const st = tour.steps[tour.i], p = walker(), l = st.legs[tour.leg];
     if (!p) return { p, to: l ? { x: l[2], y: l[3] } : st.at };
-    if (tour.been && far(p, st.at) <= 1 + st.r) return { p, to: st.at };
+    if (tour.been && (st.wait || far(p, st.at) <= 1 + st.r)) return { p, to: st.at, stay: st.wait };
     if (!l) {
       const path = st.at && far(p, st.at) ? wayTo(p, st) : null;
       return path && path.length > 1 ? { p, to: run(path), path } : { p, to: st.at, straight: true };
@@ -200,16 +227,16 @@
     } else if (!n.p) {
       move = n.to ? 'Go to ' + n.to.x + ', ' + n.to.y : 'Follow the text'; hint = 'Take a step so I can see where you are.';
     } else if (!n.to) { move = 'Follow the text'; hint = 'No fixed place for this one. Press Done after.'; }
-    else if (tour.been && far(n.p, st.at) <= 1 + st.r) {
-      move = '✓ You\u2019re here'; hint = fin ? 'Last step. Press Finish when you have the globe.' : 'Do this step, then walk on or press Done.';
-      if (far(n.p, st.at)) ang = Math.atan2(st.at.x - n.p.x, st.at.y - n.p.y);
+    else if (n.stay || (tour.been && far(n.p, st.at) <= 1 + st.r)) {
+      move = '✓ You\u2019re here'; hint = fin ? 'Last step. Press Finish when you have the globe.' : n.stay ? 'Take your time. This step waits until you press Done.' : 'Do this step, then walk on or press Done.';
+      if (!n.stay && far(n.p, st.at)) ang = Math.atan2(st.at.x - n.p.x, st.at.y - n.p.y);
     } else if (!far(n.p, n.to)) move = '✓ You\u2019re here';
     else {
       ang = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y); move = words(n.p, n.to);
       const d = far(n.p, n.to), at = 'to ' + n.to.x + ', ' + n.to.y;
       hint = n.path && door(n.path) ? 'Through the entrance at ' + door(n.path).x + ', ' + door(n.path).y + ' · ' + (n.path.length - 1) + ' steps in all' : n.lost ? (n.blind && d > 40 ? 'The route is a long way off. You may need an entrance first.' : n.blind ? 'Off the route. Can\u2019t see a way round the walls, so this is a straight line.' : 'Off the route. This leads you back to it.')
         : n.shut ? 'Torn says this way is blocked. You may need to do something here first.'
-        : n.straight ? at + (nav ? ' · no way found on foot, so you may need an entrance' : ' · straight line, walls not checked') : n.path ? at + ' · ' + (n.path.length - 1) + ' steps in all' : at + ' · turn ' + (tour.leg + 1) + ' of ' + legs;
+        : n.straight ? at + (nav && nav.seenDoors.size ? ' · the door you used doesn\u2019t lead there yet, so an earlier step may not be finished' : nav ? ' · no way found on foot, so you may need an entrance' : ' · straight line, walls not checked') : n.path ? at + ' · ' + (n.path.length - 1) + ' steps in all' : at + ' · turn ' + (tour.leg + 1) + ' of ' + legs;
     }
     ui.move.textContent = move; ui.hint.textContent = hint; ui.step.textContent = st.t;
     heading = ang === null || (tour.been && far(n.p, st.at) <= 1 + st.r) ? null : Math.round(ang / (Math.PI / 4) + 8) % 8;
@@ -352,10 +379,22 @@
         const k = at(e.x, e.y);
         if (e.hazard) avoid.add(k); else { if (!doors.has(k)) doors.set(k, []); doors.get(k).push([e.toX, e.toY]); }
       }
-      nav = { id, seen, wall, empty, trod, doors, avoid, drawn: await drawnWalls(id), key: '', path: null };
+      for (const [x, y, u, v] of MORE_DOORS[id] || []) { const k = at(x, y); if (!doors.has(k)) doors.set(k, []); if (!doors.get(k).some((o) => o[0] === u && o[1] === v)) doors.get(k).push([u, v]); }
+      // Doorways are often drawn over black. Somewhere people come in, go out or have stood isn't empty space
+      for (const [k, to] of doors) { empty.delete(k); for (const [x, y] of to) empty.delete(at(x, y)); }
+      for (const k of wall.keys()) empty.delete(k);
+      nav = { seenDoors: new Map(), id, seen, wall, empty, trod, doors, avoid, drawn: await drawnWalls(id), key: '', path: null };
       if (!tour || tour.map !== id) { nav = null; return; }
       guideDraw();
     } catch (_) { /* no wall data: the arrow falls back to a straight line */ }
+  }
+  // You've just come through a door: until the step changes, trust where it really led over what the map says
+  function usedDoor(a, b) {
+    if (!nav || nav.id !== tour.map) return;
+    for (const [x, y] of [[0, 0]].concat(DIRS)) {
+      const k = at(a.x + x, a.y + y);
+      if (nav.doors.has(k)) { nav.seenDoors.set(k, [[b.x, b.y]]); nav.key = ''; nav.path = null; return; }
+    }
   }
   // Cheapest walk from p to any square in goals (a Set). Each turn costs a little, so it prefers long straight runs
   function findWay(p, goals) {
@@ -376,7 +415,7 @@
         while (from.has(q)) { q = from.get(q); const v = Math.floor(q / 9); out.push({ x: Math.floor(v / 4096) - 2000, y: (v % 4096) - 2000 }); }
         return out.reverse();
       }
-      const out = d !== 8 && nav.doors.get(at(x, y));
+      const out = d !== 8 && (nav.seenDoors.get(at(x, y)) || nav.doors.get(at(x, y)));
       if (out) {
         for (const [tx, ty] of out) { const nk = at(tx, ty) * 9 + 8, nc = c + 4; if (nc < (cost.has(nk) ? cost.get(nk) : Infinity)) { cost.set(nk, nc); from.set(nk, k); push([nc, tx, ty, 8]); } }
         continue;
@@ -466,9 +505,9 @@
       for (const q of parts) { line(q, 4.5, '#ffffff99'); line(q, 2.5, RED); world.lastChild.setAttribute('stroke-dasharray', '1 6'); }
     }
     // Where this straight run ends: stop or turn here
-    if (n.to && far(n.p, n.to)) add('rect', { x: n.to.x * 30 + 3, y: -n.to.y * 30 + 3, width: 24, height: 24, rx: 5, fill: '#ff2d3533', stroke: RED, 'stroke-width': 2.5 });
+    if (n.to && !n.stay && far(n.p, n.to)) add('rect', { x: n.to.x * 30 + 3, y: -n.to.y * 30 + 3, width: 24, height: 24, rx: 5, fill: '#ff2d3533', stroke: RED, 'stroke-width': 2.5 });
     // A small arrow beside you, pointing the way
-    if (n.to && far(n.p, n.to)) {
+    if (n.to && !n.stay && far(n.p, n.to)) {
       const a = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y);
       add('path', { d: ARROW, fill: RED, stroke: '#1a0506', 'stroke-width': 1.6, 'stroke-linejoin': 'round',
         transform: 'translate(' + (c(n.p.x) + Math.sin(a) * 40) + ' ' + (c(n.p.y, 1) - Math.cos(a) * 40) + ') rotate(' + a * 180 / Math.PI + ')' });
@@ -836,7 +875,7 @@
       st.legs.forEach((a) => line(a, 4.5, '#ffffffb0'));
       st.legs.forEach((a, i) => line(a, 2.5, i < tour.leg ? '#8494a3' : RED));
       if (n.path) { g.setLineDash([2, 6]); for (let i = 1; i < n.path.length; i++) if (!jump(n.path[i - 1], n.path[i])) line([n.path[i - 1].x, n.path[i - 1].y, n.path[i].x, n.path[i].y], 2.5, RED); g.setLineDash([]); }
-      if (n.p && n.to && far(n.p, n.to)) {
+      if (n.p && n.to && !n.stay && far(n.p, n.to)) {
         const a = Math.atan2(n.to.x - n.p.x, n.to.y - n.p.y);
         g.save(); g.translate(sx(n.p.x) + h + Math.sin(a) * 28, sy(n.p.y) + h - Math.cos(a) * 28); g.rotate(a);
         const k = new Path2D(ARROW); g.fillStyle = RED; g.fill(k); g.lineWidth = 1.6; g.strokeStyle = '#1a0506'; g.stroke(k); g.restore();
