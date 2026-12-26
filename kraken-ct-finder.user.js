@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.2.1
+// @version      2.2.2
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -483,18 +483,20 @@
   const norm = (t) => String(t).toLowerCase().replace(/[^a-z]/g, '').replace(/snowglobe|globe$/, '');
   const own = new Set(Array.isArray(saved.own) ? saved.own : []);
   const has = (n) => own.has(norm(n));
-  let key = KEYOK.test(PDA_KEY) ? PDA_KEY : '';
-  if (!key) try { key = localStorage.getItem(STORE + 'Key') || ''; } catch (_) {}
-  const fromPda = KEYOK.test(PDA_KEY);
+  // A key you've added yourself comes first. PDA's own key may not be allowed to read Christmas Town
+  let key = '', fromPda = false;
+  try { key = localStorage.getItem(STORE + 'Key') || ''; } catch (_) {}
+  if (!KEYOK.test(key)) { key = KEYOK.test(PDA_KEY) ? PDA_KEY : ''; fromPda = !!key; }
   let checkedAt = 0, checking = false, trouble = '';
   // One line under the map picker, so missing ticks always have a reason
   function tickLine() {
     if (!ui) return;
     const n = maps.filter((m) => has(GLOBES[m.id])).length;
     ui.gline.textContent = checking && !checkedAt ? 'Checking your globes with Torn…'
+      : !key ? 'To see ticks for globes you\u2019ve found, press Globes and add a Minimal key.'
       : trouble ? 'Globe ticks may be out of date: ' + trouble
       : checkedAt ? (n ? '✅ = globe found. You have ' + n + ' of these.' : 'Torn says you don\u2019t have any of these globes yet.')
-      : key ? '' : 'To see ticks for globes you\u2019ve found, press Globes and add your key.';
+      : '';
   }
   async function check() {
     if (!key || checking) return;
@@ -505,8 +507,13 @@
       let d;
       try { d = await (await realFetch.call(PW, url, { credentials: 'omit' })).json(); } catch (_) { try { d = await pdaGet(url); } catch (__) { d = await gmGet(url); } }
       if (d.error) {
-        if (!fromPda && [2, 16, 18].includes(d.error.code)) { key = ''; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} }
-        ui.gstat.textContent = d.error.code === 2 ? 'Torn doesn\u2019t recognise that key.' : d.error.code === 16 ? 'That key can\u2019t read Christmas Town. Use a Minimal key.' : 'Torn said: ' + d.error.error;
+        const c = d.error.code, pda = fromPda;
+        if ([2, 16, 18].includes(c)) {   // this key won't do, so ask for one that will
+          key = ''; fromPda = false;
+          if (!pda) try { localStorage.removeItem(STORE + 'Key'); } catch (_) {}
+        }
+        ui.gstat.textContent = pda && !key ? 'Torn PDA\u2019s own key isn\u2019t allowed to read Christmas Town. Add a Minimal key here, or tap the circles yourself.'
+          : c === 2 ? 'Torn doesn\u2019t recognise that key.' : c === 16 ? 'That key can\u2019t read Christmas Town. Use a Minimal key.' : 'Torn said: ' + d.error.error;
         trouble = ui.gstat.textContent;
       } else {
         const c = d.christmastown;
@@ -1024,7 +1031,7 @@
     ui.keyform.onsubmit = (e) => {
       e.preventDefault(); const i = q('.keyform input'), k = i.value.trim();
       if (!KEYOK.test(k)) { ui.gstat.textContent = 'A Torn key is 16 letters and numbers.'; return; }
-      key = k; i.value = ''; check();
+      key = k; fromPda = false; i.value = ''; check();
     };
     ui.hud.addEventListener('keydown', (e) => e.stopPropagation());
 
