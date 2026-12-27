@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.9.1
+// @version      2.9.2
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -859,7 +859,16 @@
     const note = (cls, text) => { const p = el('p', cls, text); box.append(p); return p; };
     if (haulMsg[0] === 'access' || !key) {
       note('', key ? 'Your key can\u2019t read your Christmas Town log, so I can\u2019t add up your haul yet. It needs a key with one extra permission.' : 'Add a key and I\u2019ll read your Christmas Town log, then add up everything you\u2019ve found and won.');
-      const a = el('a', 'wide', 'Make the key on Torn'); a.href = KEYLINK; a.target = '_blank'; a.rel = 'noopener'; box.append(a);
+      const pda = typeof PW.PDA_httpGet === 'function' || !!PW.flutter_inappwebview;
+      const a = el('a', pda ? 'plain' : 'wide', pda ? 'Or try opening it here' : 'Make the key on Torn'); a.href = KEYLINK; a.target = '_blank'; a.rel = 'noopener';
+      const link = el('input', 'link'); link.readOnly = true; link.value = KEYLINK; link.setAttribute('aria-label', 'Link that makes the key'); link.onclick = () => link.select();
+      const copy = button('Copy the key link', async () => {
+        let ok = false;
+        try { await PW.navigator.clipboard.writeText(KEYLINK); ok = true; } catch (_) { link.focus(); link.select(); try { ok = document.execCommand('copy'); } catch (_) {} }
+        copy.textContent = ok ? 'Copied. Now open it in your browser' : 'Press and hold the link below to copy it';
+      });
+      if (pda) { note('', 'Copy this link and open it in your normal browser, such as Samsung Internet or Chrome, while logged in to Torn. Inside Torn PDA the key form may not fill itself in.'); box.append(copy, link, a); }
+      else box.append(a, copy, link);
       note('', 'It should show Christmas town as the only log category. That way it can\u2019t read your trades, attacks, messages or anything else in your log. It does everything the old key did too.');
       if (key) box.append(button('Paste the new key', () => { ui.forget.onclick(); ui.gpanel.scrollTop = 0; ui.keyform.querySelector('input').focus(); }));
       return;
@@ -1526,6 +1535,7 @@
   #kctf .meter{display:inline-flex;gap:3px;flex:none} #kctf .meter i{width:14px;height:9px;border-radius:2px;background:#33475a} #kctf .meter .fill{background:#ff4a52}
   #kctf .hlist h3{margin:20px 0 4px;font-size:19px} #kctf .hlist .big{font-size:36px;font-weight:700;margin:10px 0 2px;line-height:1.1} #kctf .hlist .perk{color:#8fe0a8;font-weight:700;margin:0 0 4px}
   #kctf .hlist .wide{display:flex;align-items:center;justify-content:center;width:100%;min-height:46px;margin:10px 0;border:0;border-radius:8px;background:#c4252f;color:#fff;font-size:16px;font-weight:700;text-decoration:none;cursor:pointer} #kctf .hlist .wide:disabled{opacity:.5}
+  #kctf .hlist .link{width:100%;min-height:42px;margin:0 0 10px;font-size:13px} #kctf .hlist .plain{display:inline-block;padding:8px 0;margin:0 0 6px}
   #kctf .hlist select{width:100%} #kctf .hrow{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;padding:6px 0;border-bottom:1px solid #2a3d50}
   #kctf .hrow b,#kctf .hrow span{display:block} #kctf .hrow span{color:#a9bccb;font-size:14px} #kctf .hrow strong{flex:none;font-variant-numeric:tabular-nums} #kctf .hrow .minus{color:#ff9aa2}
   .kctf-ring{position:absolute;width:0;height:0;pointer-events:none}
