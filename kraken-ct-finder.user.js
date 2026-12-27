@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.9.0
+// @version      2.9.1
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -1382,7 +1382,7 @@
   .top{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:0 6px 0 12px;border:0;background:none;color:inherit;font-size:15px;text-align:left;cursor:pointer}
   .label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700} .label.near{padding:6px 8px;border-radius:7px;background:#ff2fd0;color:#1a0013}
   .cog{flex:none;padding:8px 12px;border-radius:7px;background:#c4252f;color:#fff;font-size:14px;font-weight:700}
-  .list{border-top:1px solid #33475a;padding:4px 12px 8px}
+  .list{border-top:1px solid #33475a;padding:4px 12px 8px;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;scrollbar-color:#8fa6b8 #16222e}
   .list button{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:46px;padding:4px 0;border:0;border-bottom:1px solid #2a3d50;background:none;color:#eef3f7;font-size:16px;text-align:left;cursor:pointer}
   .list button:last-of-type{border-bottom:0}
   .sw{flex:none;width:48px;height:26px;border-radius:13px;background:#b3202a;position:relative}
@@ -1413,6 +1413,7 @@
     bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad'), flash: q('.flash'), ring: q('.ring'), haul: q('.haul') };
     const act = (sel, fn) => { q(sel).onclick = () => { menu(false); fn(); }; };
     bar.top.onclick = () => menu(bar.list.hidden);
+    for (const ev of ['touchstart', 'touchmove', 'wheel']) bar.list.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });   // so Torn's map doesn't take the swipe
     act('.find', () => toggle(true));
     act('.globes', () => { toggle(true); ui.tab(false); ui.globes.onclick(); });
     act('.haul', () => { toggle(true); ui.tab('haul'); ui.gpanel.hidden = true; ui.globes.onclick(); });
@@ -1428,8 +1429,17 @@
   function menu(on) {
     bar.list.hidden = !on; bar.top.setAttribute('aria-expanded', on);
     if (!on) return;
-    showMenu();
-    loadIndex().then(showMenu).catch(() => {});
+    showMenu(); menuFit();
+    loadIndex().then(() => { showMenu(); menuFit(); }).catch(() => {});
+  }
+  // The bar sits inside Torn's map box, which cuts off anything taller than itself, so let the menu scroll within it
+  function menuFit() {
+    const l = bar.list; l.style.maxHeight = '';
+    let box = bar.host.parentElement;
+    while (box && box !== document.body && !/hidden|clip|auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+    if (!box || box === document.body) return;
+    const room = Math.floor(box.getBoundingClientRect().bottom - l.getBoundingClientRect().top) - 4;
+    if (room >= 120 && l.scrollHeight > room) l.style.maxHeight = room + 'px';
   }
   function showMenu() {
     const g = guideFor(liveMap || saved.map || MAIN_MAP);
