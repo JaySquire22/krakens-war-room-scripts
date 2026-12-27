@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.7.1
+// @version      2.8.0
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -753,7 +753,49 @@
     }
     return null;
   }
-  function onGameData(data) {
+  /* ---------- "You found a ..." ---------- */
+  // Fills the screen for one second when you pick something up. It ignores taps, so it can't get in the way of walking
+  const plain = (t) => String(t == null ? '' : t).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'").replace(/\s+/g, ' ').trim();
+  function foundText(item, message) {
+    const said = (/you\s+(?:find|found|receive|received|got)\s+(.{1,80}?)\s*(?:[.!]|$)/i.exec(plain(message)) || [])[1] || '';
+    const name = plain(item && (item.name || item.title)), qty = Number(item && (item.quantity || item.qty)) || 1;
+    if (!name) return said;
+    if (qty > 1) return qty + 'x ' + name;
+    const at = said.toLowerCase().indexOf(name.toLowerCase()), lead = at > 0 ? said.slice(0, at).trim() : '';
+    if (/^(an?|the|some|\d+\s*x?)$/i.test(lead)) return lead + ' ' + name;
+    if (/[^s]s$/i.test(name.split(/ of /i)[0])) return name;   // Handcuffs, Christmas Crackers
+    return (/^([aeiou]|SMG|MP\d|M\d)/i.test(name) ? 'an ' : 'a ') + name;
+  }
+  let foundEl = null, foundT = 0, foundWas = { k: '', t: 0 };
+  function showFound(item, message) {
+    const text = foundText(item, message);
+    if (!text || saved.flash === false) return;
+    const p = netPos || {}, k = text + '|' + p.x + ',' + p.y;
+    if (foundWas.k === k && Date.now() - foundWas.t < 3000) return;   // the same pickup reported twice
+    foundWas = { k, t: Date.now() };
+    if (!foundEl) {
+      foundEl = document.createElement('div'); foundEl.id = 'kctffound'; foundEl.setAttribute('role', 'status');
+      foundEl.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;display:none;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:24px;box-sizing:border-box;background:rgba(14,22,33,.93);color:#fff;font:700 34px/1.2 Arial,Helvetica,sans-serif;text-align:center;overflow-wrap:anywhere';
+    }
+    foundEl.textContent = '';
+    const pic = item && (item.image && item.image.url || (typeof item.image === 'string' ? item.image : ''));
+    try {
+      const u = pic && new URL(pic, 'https://www.torn.com');
+      if (u && /(^|\.)torn\.com$/.test(u.hostname)) {
+        const i = new Image(); i.alt = ''; i.style.cssText = 'max-width:min(60vw,260px);max-height:30vh;min-width:120px;object-fit:contain'; i.onerror = () => i.remove(); i.src = u.href; foundEl.append(i);
+      }
+    } catch (_) {}
+    const line = document.createElement('div'); line.textContent = 'You found ' + text; foundEl.append(line);
+    document.body.append(foundEl); foundEl.style.display = 'flex';
+    clearTimeout(foundT); foundT = setTimeout(() => { foundEl.style.display = 'none'; }, 1000);
+  }
+  function pickup(md) {
+    const t = md.trigger;
+    if (!t || typeof t !== 'object') return;
+    const item = t.item && typeof t.item === 'object' ? t.item : Array.isArray(t.prizes) ? t.prizes[0] : null;
+    if (item && (/you\s+(find|found|receive|got)/i.test(plain(t.message)) || /^tornItems$/i.test(item.category || ''))) showFound(item, t.message);
+  }
+  function onGameData(data, moved) {
     const md = data && data.mapData;
     if (!md) return;
     if (md.map && md.map.id && String(md.map.id) !== liveMap) {
@@ -765,6 +807,7 @@
     }
     netPos = posFrom(md) || posFrom(data) || netPos;
     learn(posFrom(md), md.currentBlocking);
+    if (moved) try { pickup(md); } catch (_) {}
     tick();
   }
   const realFetch = PW.fetch;
@@ -774,7 +817,7 @@
       try {
         const url = String((args[0] && args[0].url) || args[0] || '');
         if (/christmas_town\.php\?q=(move|initMap)/.test(url)) {
-          p.then((r) => r.clone().json()).then(onGameData).catch(() => {});
+          p.then((r) => r.clone().json()).then((d) => onGameData(d, url.includes('q=move'))).catch(() => {});
         }
       } catch (_) {}
       return p;
@@ -1148,11 +1191,12 @@
         <button class="orn" type="button">Ornaments</button>
         <button class="clear" type="button" hidden>Clear the pinned spot</button>
         <button class="pad" type="button" role="switch"><span>Floating d-pad</span><span class="sw"></span></button>
+        <button class="flash" type="button" role="switch"><span>Show what I find full screen</span><span class="sw"></span></button>
         <button class="home" type="button">Put the d-pad back in its corner</button>
         <p class="tip">D-pad: tap an arrow for one step, double-tap to keep walking that way, tap once to stop. Drag the middle to move it. It hides during a walkthrough.</p>
       </div></div>`;
     const q = (s) => r.querySelector(s);
-    bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad') };
+    bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad'), flash: q('.flash') };
     const act = (sel, fn) => { q(sel).onclick = () => { menu(false); fn(); }; };
     bar.top.onclick = () => menu(bar.list.hidden);
     act('.find', () => toggle(true));
@@ -1162,6 +1206,7 @@
     act('.stop', leave);
     act('.clear', () => { saved.target = null; save(); badge(); });
     bar.pad.onclick = () => { saved.pad = !pad(); save(); showMenu(); padShow(); };
+    bar.flash.onclick = () => { saved.flash = saved.flash === false; save(); showMenu(); };
     act('.home', () => { saved.padAt = null; saved.pad = true; save(); padShow(); });
   }
   function menu(on) {
@@ -1174,7 +1219,7 @@
     const g = guideFor(liveMap || saved.map || MAIN_MAP);
     bar.walk.hidden = !g || !!tour; bar.stop.hidden = !tour; bar.clear.hidden = !saved.target;
     if (g) bar.walk.textContent = ((saved.prog || {})[g.id] ? 'Carry on with the ' : 'Start the ') + short(g.title) + ' walkthrough';
-    bar.pad.setAttribute('aria-checked', pad());
+    bar.pad.setAttribute('aria-checked', pad()); bar.flash.setAttribute('aria-checked', saved.flash !== false);
   }
   // Keeps the bar directly above the map, putting it back if Torn redraws the page
   function placeBar() {
