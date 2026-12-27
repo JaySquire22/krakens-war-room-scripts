@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.9.2
+// @version      2.10.0
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -736,8 +736,8 @@
   // Read from your own Torn log (category 210, Christmas town), kept on this device and topped up by itself
   const LOGCAT = 210, HAUL = STORE + 'Haul', LOGS_FROM = 1606780800;   // Torn's Christmas Town logs begin in December 2020
   const KEYLINK = 'https://www.torn.com/preferences.php#tab=api?step=addNewKey&title=CT%20Finder&user=christmastown,log&torn=items,christmastown&logIds=' + LOGCAT;
-  let haul = { rows: {}, newest: 0, past: false, prices: {}, pricedAt: 0, at: 0 }, haulBusy = false, haulMsg = ['', ''], haulYear = '', haulT = 0;
-  try { const h = JSON.parse(localStorage.getItem(HAUL)); if (h && h.rows) haul = Object.assign(haul, h); } catch (_) {}
+  let haul = { rows: {}, newest: 0, past: false, prices: {}, pricedAt: 0, at: 0, v: 2 }, haulBusy = false, haulMsg = ['', ''], haulYear = '', haulT = 0; const haulOpen = new Set();
+  try { const h = JSON.parse(localStorage.getItem(HAUL)); if (h && h.rows && h.v === 2) haul = Object.assign(haul, h); } catch (_) {}
   const haulSave = () => { try { localStorage.setItem(HAUL, JSON.stringify(haul)); } catch (_) {} };
   const eventYear = (ts) => { const d = new Date(ts * 1000); return d.getUTCFullYear() - (d.getUTCMonth() < 6 ? 1 : 0); };
   const thisYear = () => eventYear(Date.now() / 1000), yearStart = () => Date.UTC(thisYear(), 11, 1) / 1000;
@@ -772,8 +772,8 @@
     if (type !== 8936 && count(d.money)) r.m = count(d.money);
     if (count(d.bucks)) r[type === 8934 || type === 8935 ? 'B' : 'b'] = count(d.bucks);
     if (type === 8946) r.C = count(d.coupons); else if (type === 8945 || d.coupons != null) r.c = count(d.coupons) || 1;
-    if (type === 8931) r.k = 1;
-    if (d.ornament != null) r.o = 1;
+    if (type === 8931) r.k = plain(d.key_color) || 'Key';
+    if (d.ornament != null) r.o = count(d.ornament && typeof d.ornament === 'object' ? d.ornament.id : d.ornament) || '?';
     if (d.hat != null) r.h = 1;
     if (Object.keys(r).length === 3) r.q = plain(info.title) || String(type);   // nothing recognised in it
     return r;
@@ -809,7 +809,7 @@
     const stale = Date.now() - haul.pricedAt > 3 * 36e5, want = [...ids].filter((id) => stale || !haul.prices[id]);
     for (let k = 0; k < want.length; k += 50) {
       const d = await tornAsk('torn/' + want.slice(k, k + 50).join(',') + '/items');
-      for (const i of Array.isArray(d.items) ? d.items : []) haul.prices[i.id] = [String(i.name), Number(i.value && i.value.market_price) || 0];
+      for (const i of Array.isArray(d.items) ? d.items : []) haul.prices[i.id] = [String(i.name), Number(i.value && i.value.market_price) || 0, String(i.type || 'Other')];
       if (k + 50 < want.length) await pause(700);
     }
     if (stale) haul.pricedAt = Date.now();
@@ -832,22 +832,28 @@
     if (mine === key) haulSave();
     haulDraw();
   }
-  function haulForget() { haul = { rows: {}, newest: 0, past: false, prices: {}, pricedAt: 0, at: 0 }; haulMsg = ['', '']; try { localStorage.removeItem(HAUL); } catch (_) {} }
+  function haulForget() { haul = { rows: {}, newest: 0, past: false, prices: {}, pricedAt: 0, at: 0, v: 2 }; haulMsg = ['', '']; try { localStorage.removeItem(HAUL); } catch (_) {} }
   function haulSoon() { if (haul.at && key) { clearTimeout(haulT); haulT = setTimeout(() => haulSync(), 40000); } }   // after a pickup, once Torn's log has caught up
   function haulSum(year) {
-    const s = { items: {}, by: {}, cash: 0, worth: 0, b: 0, B: 0, c: 0, C: 0, k: 0, o: 0, n: 0, noPrice: 0, odd: {} };
-    for (const r of Object.values(haul.rows)) {
-      if (year && eventYear(r.t) !== year) continue;
-      s.n++; let v = r.m || 0; s.cash += v;
-      for (const [set, sign] of [[r.i, 1], [r.n, -1]]) for (const id in set || {}) {
-        const p = haul.prices[id]; s.items[id] = (s.items[id] || 0) + set[id] * sign;
-        if (p && p[1]) { v += p[1] * set[id] * sign; s.worth += p[1] * set[id] * sign; }
-      }
-      for (const k of ['b', 'B', 'c', 'C', 'k', 'o']) s[k] += r[k] || 0;
+    const s = { got: {}, by: {}, days: {}, years: {}, types: {}, keys: {}, orn: [], cash: 0, worth: 0, gross: 0, count: 0, b: 0, B: 0, c: 0, C: 0, odd: {} };
+    const price = (id) => (haul.prices[id] ? haul.prices[id][1] : 0);
+    for (const r of Object.values(haul.rows).sort((a, b) => a.t - b.t)) {
+      const y = eventYear(r.t); if (year && y !== year) continue;
+      const g = s.by[r.s] || (s.by[r.s] = { v: 0, n: 0, cash: 0, items: {}, goes: 0, last: -9, one: 0, best: 0, worst: Infinity });
+      let v = r.m || 0; s.cash += v; g.cash += v;
+      for (const id in r.i || {}) { const n = r.i[id], w = n * price(id), k = haul.prices[id] ? haul.prices[id][2] || 'Other' : 'Other'; s.got[id] = (s.got[id] || 0) + n; g.items[id] = (g.items[id] || 0) + n; g.n += n; s.count += n; s.gross += w; if (w) s.types[k] = (s.types[k] || 0) + w; v += w; }
+      for (const id in r.n || {}) v -= r.n[id] * price(id);
+      s.worth += v - (r.m || 0); g.v += v;
+      // Items, Bucks and an ornament from one chest or game are separate entries at the same moment. Finds on the ground are one each
+      if (r.t - g.last > 1 || r.y === 8930) { if (g.goes) { g.best = Math.max(g.best, g.one); g.worst = Math.min(g.worst, g.one); } g.goes++; g.one = 0; }
+      g.last = r.t; g.one += v;
+      const d = Math.floor(r.t / 86400); s.days[d] = (s.days[d] || 0) + v; s.years[y] = (s.years[y] || 0) + v;
+      for (const k of ['b', 'B', 'c', 'C']) s[k] += r[k] || 0;
+      if (r.k) s.keys[r.k] = (s.keys[r.k] || 0) + 1;
+      if (r.o) s.orn.push(r.o);
       if (r.q) s.odd[r.q] = (s.odd[r.q] || 0) + 1;
-      const g = s.by[r.s] || (s.by[r.s] = { v: 0, n: 0, got: 0 }); g.v += v; for (const id in r.i || {}) g.n += r.i[id];
     }
-    s.noPrice = Object.keys(s.items).filter((id) => !(haul.prices[id] && haul.prices[id][1])).length;
+    for (const g of Object.values(s.by)) { g.best = Math.max(g.best, g.one); g.worst = Math.min(g.worst, g.one); }
     s.total = s.cash + s.worth;
     return s;
   }
@@ -860,15 +866,17 @@
     if (haulMsg[0] === 'access' || !key) {
       note('', key ? 'Your key can\u2019t read your Christmas Town log, so I can\u2019t add up your haul yet. It needs a key with one extra permission.' : 'Add a key and I\u2019ll read your Christmas Town log, then add up everything you\u2019ve found and won.');
       const pda = typeof PW.PDA_httpGet === 'function' || !!PW.flutter_inappwebview;
-      const a = el('a', pda ? 'plain' : 'wide', pda ? 'Or try opening it here' : 'Make the key on Torn'); a.href = KEYLINK; a.target = '_blank'; a.rel = 'noopener';
-      const link = el('input', 'link'); link.readOnly = true; link.value = KEYLINK; link.setAttribute('aria-label', 'Link that makes the key'); link.onclick = () => link.select();
-      const copy = button('Copy the key link', async () => {
-        let ok = false;
-        try { await PW.navigator.clipboard.writeText(KEYLINK); ok = true; } catch (_) { link.focus(); link.select(); try { ok = document.execCommand('copy'); } catch (_) {} }
-        copy.textContent = ok ? 'Copied. Now open it in your browser' : 'Press and hold the link below to copy it';
-      });
-      if (pda) { note('', 'Copy this link and open it in your normal browser, such as Samsung Internet or Chrome, while logged in to Torn. Inside Torn PDA the key form may not fill itself in.'); box.append(copy, link, a); }
-      else box.append(a, copy, link);
+      const a = el('a', 'wide', 'Make the key on Torn'); a.href = KEYLINK; if (!pda) { a.target = '_blank'; a.rel = 'noopener'; } box.append(a);
+      if (pda) {
+        note('', 'If that only shows your list of keys, Torn PDA has dropped the form. Copy the link and open it in Samsung Internet or Chrome instead.');
+        const link = el('input', 'link'); link.readOnly = true; link.value = KEYLINK; link.setAttribute('aria-label', 'Link that makes the key'); link.onclick = () => link.select();
+        const copy = button('Copy the link', async () => {
+          let ok = false;
+          try { await PW.navigator.clipboard.writeText(KEYLINK); ok = true; } catch (_) { link.focus(); link.select(); try { ok = document.execCommand('copy'); } catch (_) {} }
+          copy.textContent = ok ? 'Copied. Now open it in your browser' : 'Press and hold the link below to copy it';
+        });
+        copy.classList.add('ghost'); box.append(copy, link);
+      }
       note('', 'It should show Christmas town as the only log category. That way it can\u2019t read your trades, attacks, messages or anything else in your log. It does everything the old key did too.');
       if (key) box.append(button('Paste the new key', () => { ui.forget.onclick(); ui.gpanel.scrollTop = 0; ui.keyform.querySelector('input').focus(); }));
       return;
@@ -878,23 +886,71 @@
     if (!all.length) { if (!haulBusy) { note('', haul.at ? 'Torn\u2019s log has no Christmas Town entries for you this year.' : 'Reads your own Torn log and values everything at today\u2019s market price.'); box.append(button(haul.at ? 'Check again' : 'Add up my haul', () => haulSync())); if (haul.at && !haul.past) box.append(button('Look at past years, back to 2020', () => haulSync(true))); } return; }
     const years = [...new Set(all.map((r) => eventYear(r.t)).concat(thisYear()))].sort((a, b) => b - a);
     if (haulYear === '') haulYear = thisYear();
-    const s = haulSum(haulYear);
+    const s = haulSum(haulYear), price = (id) => (haul.prices[id] ? haul.prices[id][1] : 0), name = (id) => (haul.prices[id] ? haul.prices[id][0] : 'Item ' + id);
+    const PIC = 'https://www.torn.com/images/items/', TOWN = PIC + 'christmas_town/', n0 = (n) => Math.round(n).toLocaleString('en-GB'), many = (n, one, more) => n0(n) + ' ' + (n === 1 ? one : more || one + 's');
+    const short = (n) => { const a = Math.abs(n), f = (d, u) => (a / d).toFixed(a / d < 10 ? 2 : a / d < 100 ? 1 : 0) + u; return (n < 0 ? '-$' : '$') + (a >= 1e9 ? f(1e9, 'b') : a >= 1e6 ? f(1e6, 'm') : a >= 1e4 ? f(1e3, 'k') : n0(a)); };
+    const pic = (src, alt) => { const i = new Image(); i.loading = 'lazy'; i.alt = alt; i.src = src; i.onerror = () => { const t = el('span', 'nopic', alt); i.replaceWith(t); }; return i; };
     if (years.length > 1) {
       const pick = el('select'); pick.setAttribute('aria-label', 'Which year');
       for (const y of years) pick.append(new Option(y === thisYear() ? 'This year (' + y + ')' : String(y), y)); pick.append(new Option('All years', 0));
       pick.value = String(haulYear); pick.onchange = () => { haulYear = Number(pick.value); haulDraw(); }; box.append(pick);
     }
-    note('big', cash(s.total)); note('perk', cash(s.worth) + ' in items, ' + cash(s.cash) + ' in cash');
-    note('', 'Items are at today\u2019s Torn market value, before any selling fees.' + (haul.at ? ' Updated ' + new Date(haul.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + '.' : ''));
-    const row = (name, small, value) => { const r = el('div', 'hrow'), a = el('div'); a.append(el('b', '', name)); if (small) a.append(el('span', '', small)); r.append(a, el('strong', value.startsWith('-') ? 'minus' : '', value)); box.append(r); };
-    box.append(el('h3', '', 'Where it came from'));
-    for (const [n, g] of Object.entries(s.by).sort((a, b) => b[1].v - a[1].v)) if (g.v || g.n) row(n, g.n ? g.n.toLocaleString('en-GB') + ' item' + (g.n === 1 ? '' : 's') : '', cash(g.v));
-    box.append(el('h3', '', 'Not counted in the total'));
-    row('Prize Coupons', s.C ? s.C + ' exchanged' : '', s.c + ' won'); row('Christmas Bucks', s.B ? s.B + ' spent' : '', s.b + ' won');
-    row('Chest keys', '', s.k + ' found'); row('Ornaments and globes', '', String(s.o));
-    box.append(el('h3', '', 'Items'));
-    const price = (id) => (haul.prices[id] ? haul.prices[id][1] : 0);
-    for (const [id, n] of Object.entries(s.items).filter((x) => x[1]).sort((a, b) => b[1] * price(b[0]) - a[1] * price(a[0]))) row((haul.prices[id] ? haul.prices[id][0] : 'Item ' + id), n.toLocaleString('en-GB') + ' × ' + (price(id) ? cash(price(id)) : 'no market price'), price(id) ? cash(n * price(id)) : '—');
+    const card = (title, right) => { const c = el('section', 'hcard'); if (title) { const h = el('div', 'hhead'); h.append(el('h3', '', title)); if (right) h.append(el('strong', right.startsWith('-') ? 'minus' : '', right)); c.append(h); } box.append(c); return c; };
+    const figures = (into, list) => { const d = el('div', 'hfigs'); for (const [v, l, p] of list) { const f = el('div'); if (p) f.append(pic(p, '')); f.append(el('b', '', v), el('span', '', l)); d.append(f); } into.append(d); };
+    // Picture tiles with how many you got. Tap one for its name and price
+    const tiles = (into, set, id0, first) => {
+      const list = Object.entries(set).filter((x) => x[1] > 0).sort((a, b) => b[1] * price(b[0]) - a[1] * price(a[0]) || b[1] - a[1]), all = haulOpen.has(id0 + ':all');
+      if (!list.length) return;
+      const g = el('div', 'htiles'), say = el('p', 'hsay', 'Tap an item to see its name and price.'); say.setAttribute('aria-live', 'polite');
+      for (const [id, n] of all ? list : list.slice(0, first)) {
+        const b = el('button', 'htile'), v = price(id) * n; b.type = 'button'; b.setAttribute('aria-label', n0(n) + ' ' + name(id) + (v ? ', ' + cash(v) : ''));
+        b.append(pic(PIC + id + '/large.png', name(id)), el('i', '', '×' + n0(n)), el('span', '', v ? short(v) : 'no price'));
+        b.onclick = () => { for (const o of g.children) o.setAttribute('aria-pressed', o === b); say.textContent = name(id) + ': ' + n0(n) + (price(id) ? ' × ' + cash(price(id)) + ' = ' + cash(v) : ', no market price'); };
+        g.append(b);
+      }
+      into.append(g, say);
+      if (list.length > first) { const m = el('button', 'hmore', all ? 'Show fewer' : 'Show all ' + list.length + ' kinds'); m.type = 'button'; m.onclick = () => { const y = ui.gpanel.scrollTop; if (all) haulOpen.delete(id0 + ':all'); else haulOpen.add(id0 + ':all'); haulDraw(); ui.gpanel.scrollTop = y; }; into.append(m); }
+    };
+    // Headline
+    const top = card();
+    top.classList.add('hero'); top.append(el('p', 'cap', haulYear ? 'Christmas Town ' + haulYear : 'Every Christmas Town'), el('p', 'big', cash(s.total)), el('p', 'perk', cash(s.worth) + ' in items, ' + cash(s.cash) + ' in cash'));
+    const days = Object.keys(s.days).length;
+    figures(top, [[short(s.total / (days || 1)), 'a day'], [n0(s.count), 'items'], [short(s.count ? s.gross / s.count : 0), 'an item']]);
+    const best = Object.keys(s.got).filter(price).sort((a, b) => price(b) - price(a))[0];
+    if (best) { const b = el('div', 'hbest'), t = el('div'); t.append(el('span', '', 'Most valuable find'), el('b', '', name(best)), el('span', '', cash(price(best)) + (s.got[best] > 1 ? ' each, you got ' + n0(s.got[best]) : ''))); b.append(pic(PIC + best + '/large.png', ''), t); top.append(b); }
+    // One bar for each day, or for each year when looking at them all
+    const spots = [];
+    if (haulYear) { const k = Object.keys(s.days).map(Number).sort((a, b) => a - b); if (k.length) for (let d = k[0]; d <= k[k.length - 1] && spots.length < 40; d++) { const w = new Date(d * 864e5); spots.push([String(w.getUTCDate()), w.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }), s.days[d] || 0]); } }
+    else for (const y of Object.keys(s.years).sort()) spots.push([y, y, s.years[y]]);
+    if (spots.length > 1) {
+      const c = card(haulYear ? 'Day by day' : 'Year by year'), g = el('div', 'hbars'), max = Math.max(1, ...spots.map((x) => x[2])), say = el('p', 'hsay'); say.setAttribute('aria-live', 'polite');
+      const show = (b, x) => { for (const o of g.children) o.setAttribute('aria-pressed', o === b); say.textContent = x[1] + ': ' + cash(x[2]) + (x[2] === max ? ', your best' : ''); };
+      for (const x of spots) { const b = el('button'), i = el('i'); b.type = 'button'; b.setAttribute('aria-label', x[1] + ', ' + cash(x[2])); i.style.height = Math.max(x[2] > 0 ? 2 : 0, x[2] / max * 100) + '%'; const w = el('span', 'plot'); w.append(i); b.append(w, el('span', '', x[0])); b.onclick = () => show(b, x); g.append(b); if (x[2] === max && !say.textContent) show(b, x); }
+      c.append(g, say);
+    }
+    const every = card('Everything you got', short(s.gross)); tiles(every, s.got, 'every', 12);
+    // Where it came from: tap one to open it
+    const from = card('Where it came from'), srcs = Object.entries(s.by).filter((x) => x[1].v || x[1].n).sort((a, b) => b[1].v - a[1].v), most = Math.max(1, ...srcs.map((x) => x[1].v));
+    for (const [n, g] of srcs) {
+      const d = el('details'), u = el('summary'), h = el('div', 'hhead'), id = 'src:' + n, chest = / chests$/.test(n);
+      h.append(el('b', '', n), el('strong', g.v < 0 ? 'minus' : '', short(g.v))); const m = el('div', 'hmeter'), f = el('i'); f.style.width = Math.max(0, g.v / most * 100) + '%'; m.append(f);
+      const bits = [chest && many(g.goes, 'chest') + ' opened', g.n && many(g.n, 'item'), g.goes > 1 && g.v > 0 && !/^(Bought|Put)/.test(n) && short(g.v / g.goes) + (chest ? ' a chest' : n === 'Found on the ground' ? ' a find' : ' a go')].filter(Boolean);
+      u.append(h, m, el('span', 'sub', bits.join(' · '))); d.append(u); d.open = haulOpen.has(id); d.ontoggle = () => { if (d.open) haulOpen.add(id); else haulOpen.delete(id); };
+      if (chest && g.best > 0 && g.goes > 1) d.append(el('p', '', 'Best one: ' + cash(g.best) + '. Worst: ' + cash(g.worst) + '.'));
+      if (g.cash) d.append(el('p', '', cash(g.cash) + ' of this was cash.'));
+      tiles(d, g.items, id, 8); from.append(d);
+    }
+    const kinds = Object.entries(s.types).sort((a, b) => b[1] - a[1]);
+    if (kinds.length > 1) {
+      const c = card('Value by type'), list = kinds.slice(0, 7); if (kinds.length > 7) list.push(['Everything else', kinds.slice(7).reduce((t, x) => t + x[1], 0)]);
+      for (const [k, v] of list) { const r = el('div', 'htype'), h = el('div', 'hhead'), m = el('div', 'hmeter'), f = el('i'); h.append(el('span', '', k), el('strong', '', short(v))); f.style.width = v / Math.max(...list.map((x) => x[1])) * 100 + '%'; m.append(f); r.append(h, m); c.append(r); }
+    }
+    const coin = card('Coupons and Christmas Bucks'), ex = s.by['Coupon exchange'];
+    figures(coin, [[n0(s.c), 'coupons won', TOWN + 'coupon/coupon-1.png'], [n0(s.C), 'exchanged', TOWN + 'coupon/coupon-1.png'], [n0(s.b), 'Bucks won', TOWN + 'bucks/bucks-1.png'], [n0(s.B), 'Bucks spent', TOWN + 'bucks/bucks-1.png']]);
+    if (s.C && ex) coin.append(el('p', '', 'Your exchanges paid ' + short(ex.v / s.C) + ' a coupon.'));
+    const keys = card('Chest keys found'); figures(keys, [['Gold', 93], ['Silver', 92], ['Bronze', 91]].map(([k, i]) => [n0(s.keys[k] || 0), k, TOWN + 'keys/keys-' + i + '.png']));
+    if (s.orn.length) { const c = card('Ornaments and globes', String(s.orn.length)), g = el('div', 'horns'); for (const o of s.orn) g.append(pic(TOWN + 'ornaments/ornaments-' + o + '.png', 'Ornament ' + o)); c.append(g); }
+    note('', 'Items are at today\u2019s Torn market value, before selling fees. Coupons, Bucks, keys and ornaments aren\u2019t in the total.' + (haul.at ? ' Updated ' + new Date(haul.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + '.' : ''));
     const odd = Object.entries(s.odd); if (odd.length) note('', 'Entries I couldn\u2019t read: ' + odd.map(([k, n]) => k + ' (' + n + ')').join(', ') + '.');
     if (!haul.past) box.append(button('Add past years, back to 2020', () => { haulYear = 0; haulSync(true); }));
     if (bar) bar.haul.textContent = 'My haul · ' + cash(haulSum(thisYear()).total);
@@ -1536,8 +1592,20 @@
   #kctf .hlist h3{margin:20px 0 4px;font-size:19px} #kctf .hlist .big{font-size:36px;font-weight:700;margin:10px 0 2px;line-height:1.1} #kctf .hlist .perk{color:#8fe0a8;font-weight:700;margin:0 0 4px}
   #kctf .hlist .wide{display:flex;align-items:center;justify-content:center;width:100%;min-height:46px;margin:10px 0;border:0;border-radius:8px;background:#c4252f;color:#fff;font-size:16px;font-weight:700;text-decoration:none;cursor:pointer} #kctf .hlist .wide:disabled{opacity:.5}
   #kctf .hlist .link{width:100%;min-height:42px;margin:0 0 10px;font-size:13px} #kctf .hlist .plain{display:inline-block;padding:8px 0;margin:0 0 6px}
-  #kctf .hlist select{width:100%} #kctf .hrow{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;padding:6px 0;border-bottom:1px solid #2a3d50}
-  #kctf .hrow b,#kctf .hrow span{display:block} #kctf .hrow span{color:#a9bccb;font-size:14px} #kctf .hrow strong{flex:none;font-variant-numeric:tabular-nums} #kctf .hrow .minus{color:#ff9aa2}
+  #kctf .hlist .ghost{background:none;border:1px solid #4b6076}
+  #kctf .hlist select{width:100%;margin-bottom:10px} #kctf .hlist .minus{color:#ff9aa2}
+  #kctf .hcard{background:#16232f;border-radius:12px;padding:14px;margin:0 0 12px} #kctf .hcard p:last-child{margin-bottom:0}
+  #kctf .hcard h3{margin:0;font-size:17px} #kctf .hhead{display:flex;justify-content:space-between;align-items:baseline;gap:12px} #kctf .hhead strong{font-variant-numeric:tabular-nums}
+  #kctf .hero{background:#17382a} #kctf .hero .cap{margin:0;color:#b9d8c6} #kctf .hlist .hero .big{margin:2px 0 4px;font-size:clamp(28px,10vw,42px)}
+  #kctf .hfigs{display:grid;grid-template-columns:repeat(auto-fit,minmax(64px,1fr));gap:8px;margin:12px 0 4px} #kctf .hfigs div{text-align:center} #kctf .hfigs b{display:block;font-size:19px;font-variant-numeric:tabular-nums} #kctf .hfigs span{font-size:13px;color:#b4c6d4} #kctf .hfigs img{display:block;width:38px;height:38px;object-fit:contain;margin:0 auto 2px}
+  #kctf .hbest{display:flex;align-items:center;gap:14px;margin-top:14px;padding-top:12px;border-top:1px solid #2f5a45} #kctf .hbest img{width:92px;height:46px;object-fit:contain;background:#e9eef2;border-radius:8px;padding:4px;box-sizing:border-box} #kctf .hbest b,#kctf .hbest span{display:block} #kctf .hbest span{font-size:13px;color:#b9d8c6}
+  #kctf .htiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0 8px} #kctf .htile{position:relative;padding:0;border:0;background:none;color:#dbe6ef;font-size:13px;cursor:pointer;min-width:0} #kctf .htile img,#kctf .htile .nopic{display:flex;align-items:center;justify-content:center;width:100%;height:46px;object-fit:contain;background:#e9eef2;border-radius:8px;padding:5px;box-sizing:border-box;margin-bottom:3px;color:#1b2a37;font-size:10px;line-height:1.1;overflow:hidden}
+  #kctf .htile i{position:absolute;top:-5px;right:-3px;padding:1px 5px;border-radius:9px;background:#c4252f;color:#fff;font-size:12px;font-style:normal;font-weight:700} #kctf .htile[aria-pressed=true] img{outline:3px solid #8fe0a8}
+  #kctf .hsay{color:#c5d4df;font-size:14px;min-height:20px} #kctf .hmore{width:100%;min-height:44px;border:1px solid #4b6076;border-radius:8px;background:none;color:#eef3f7;font-size:15px;cursor:pointer}
+  #kctf .hbars{display:flex;gap:2px;height:130px;margin:14px 0 6px} #kctf .hbars button{flex:1;min-width:0;display:flex;flex-direction:column;padding:0;border:0;background:none;color:#a9bccb;font-size:12px;cursor:pointer} #kctf .hbars .plot{flex:1;display:flex;align-items:flex-end;justify-content:center;border-bottom:1px solid #4b6076;margin-bottom:4px;width:100%} #kctf .hbars i{display:block;width:80%;max-width:24px;border-radius:4px 4px 0 0;background:#3f8f63} #kctf .hbars [aria-pressed=true] i{background:#8fe0a8} #kctf .hbars [aria-pressed=true]{color:#fff;font-weight:700}
+  #kctf .hcard details{border-top:1px solid #2a3d50;padding:10px 0} #kctf .hcard summary{list-style:none;cursor:pointer;min-height:44px} #kctf .hcard summary::-webkit-details-marker{display:none} #kctf .hcard summary b::before{content:'▸';display:inline-block;width:16px;color:#8fa6b8} #kctf .hcard details[open]>summary b::before{content:'▾'} #kctf .hcard .sub{display:block;font-size:13px;color:#a9bccb}
+  #kctf .hmeter{height:8px;margin:6px 0;border-radius:4px;background:#22333f;overflow:hidden} #kctf .hmeter i{display:block;height:100%;border-radius:4px;background:#8fe0a8} #kctf .htype{margin-top:10px}
+  #kctf .horns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px} #kctf .horns img{width:46px;height:46px}
   .kctf-ring{position:absolute;width:0;height:0;pointer-events:none}
   .kctf-ring i{position:absolute;left:-90px;top:-90px;width:180px;height:180px;box-sizing:border-box;border:7px solid var(--c);border-radius:50%;box-shadow:0 0 0 2px #000a,inset 0 0 0 2px #000a,0 0 16px 4px var(--c);opacity:0;animation:kctfping 2.1s linear infinite}
   .kctf-ring i:nth-child(2){animation-delay:.7s} .kctf-ring i:nth-child(3){animation-delay:1.4s}
