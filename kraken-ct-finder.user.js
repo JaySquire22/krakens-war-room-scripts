@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.7.0
+// @version      2.7.1
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -240,7 +240,7 @@
         : n.shut ? 'Torn says this way is blocked. You may need to do something here first.'
         : n.straight ? at + (nav && nav.seenDoors.size ? ' · the door you used doesn\u2019t lead there yet, so an earlier step may not be finished' : nav ? ' · no way found on foot, so you may need an entrance' : ' · straight line, walls not checked') : n.path ? at + ' · ' + (n.path.length - 1) + ' steps in all' : at + ' · turn ' + (tour.leg + 1) + ' of ' + legs;
     }
-    ui.move.textContent = move; ui.hint.textContent = hint; ui.step.textContent = st.t;
+    ui.move.textContent = move; ui.hint.textContent = hint; ui.step.textContent = st.orn && chance(st.orn) ? st.t.split(':')[0] + ': ' + SPENT[chance(st.orn)] : st.t;
     heading = ang === null || (tour.been && far(n.p, st.at) <= 1 + st.r) ? null : Math.round(ang / (Math.PI / 4) + 8) % 8;
     ui.walk.hidden = heading === null; lightUp();
     if (ang !== null) ui.needle.setAttribute('transform', 'rotate(' + (ang * 180 / Math.PI) + ')');
@@ -662,6 +662,22 @@
   const gotOrn = (n) => orn.has(onorm(n));
   const local = (id) => /^orn/.test(String(id));
   // A walkthrough made here rather than by the Atlas: 'orn' visits every tent you still need, 'orn:Rope' just the one, 'orn:shop' the shop
+  // Each tent pays out once a day and only five pay in total, so remember which chances are gone. Torn's day is UTC
+  const today = () => new Date().toISOString().slice(0, 10);
+  const spent = () => (saved.tents && saved.tents.day === today() ? saved.tents : { day: today(), n: 0, won: [] });
+  const chance = (n) => (gotOrn(n) ? 'got' : spent().won.includes(n) ? 'used' : spent().n >= 5 ? 'capped' : '');
+  const SPENT = { got: '\u2713 You have this ornament.', used: 'Today\u2019s chance is used. Come back after midnight Torn time.', capped: 'All 5 of today\u2019s chances are used. Come back after midnight Torn time.' };
+  function seeResult() {   // reads "1 / 5 received today" off the result screen you're looking at
+    if (!you || liveMap !== MAIN_MAP) return;
+    const t = TENTS.find((x) => far(you, { x: x[2], y: x[3] }) === 0), root = t && document.querySelector('#christmastownroot');
+    const text = root ? root.textContent : '', m = /congratulations/i.test(text) && text.match(/(\d)\s*\/\s*5\s*received today/i);
+    if (!m) return;
+    const d = spent(), n = Math.max(d.n, +m[1]);
+    if (d.won.includes(t[0]) && d.n === n) return;
+    saved.tents = { day: d.day, n, won: [...new Set([...d.won, t[0]])] }; save();
+    ornaments(); guideDraw();
+    if (key && !gotOrn(t[0])) setTimeout(() => check().then(guideDraw), 4000);   // did it drop?
+  }
   function ornSteps(id) {
     const one = String(id).split(':')[1];
     const step = (t, x, y) => ({ part: 'Ornaments', t, at: { x, y }, r: -1, raw: [], legs: [], areas: [], wait: true });
@@ -669,18 +685,18 @@
       const need = SHOP.filter((s) => !gotOrn(s[0]));
       return [step('Ornaments Shop. ' + (need.length ? 'Still to buy: ' + need.map((s) => s[0] + ' (' + s[2] + ')').join(', ') + ' Christmas Bucks.' : 'You have all five speed ornaments.'), SHOP_AT.x, SHOP_AT.y)];
     }
-    let left = TENTS.filter((t) => (one ? t[0] === one : !gotOrn(t[0]))), p = (!liveMap || liveMap === MAIN_MAP) && you ? you : { x: 80, y: 40 };
+    let left = TENTS.filter((t) => (one ? t[0] === one : !chance(t[0]))), p = (!liveMap || liveMap === MAIN_MAP) && you ? you : { x: 80, y: 40 };
     const out = [];
     while (left.length) {   // nearest next
       left.sort((a, b) => far(p, { x: a[2], y: a[3] }) - far(p, { x: b[2], y: b[3] }));
       const t = left.shift(); p = { x: t[2], y: t[3] };
-      out.push(step(t[4] + ': win it for the ' + t[0] + ' ornament (+' + t[1] + '% item spawn).\nTo win: ' + t[5], t[2], t[3]));
+      out.push(Object.assign(step(t[4] + ': a win gives you a chance of the ' + t[0] + ' ornament (+' + t[1] + '% item spawn).\nTo win: ' + t[5], t[2], t[3]), { orn: t[0] }));
     }
     return out;
   }
   function beginOrn(id) {
     const steps = ornSteps(id);
-    if (!steps.length) return tell('You have all nine tent ornaments.', 'good');
+    if (!steps.length) { saved.tour = null; save(); return tell(TENTS.every((t) => gotOrn(t[0])) ? 'You have all nine tent ornaments.' : 'No chances left today. Come back after midnight Torn time.', 'good'); }
     tour = { id, map: MAIN_MAP, name: String(id) === 'orn' ? 'Ornament tents' : String(id) === 'orn:shop' ? 'Ornaments Shop' : id.split(':')[1] + ' ornament', steps, i: 0, leg: 0, been: false };
     saved.tour = id; saved.target = null; last = null; save();
     fillSteps(); toggle(false); guideDraw(); loadNav(tour.map);
@@ -705,8 +721,10 @@
         }
       };
     };
-    const a = group('Mini-game tents', 'Each tent gives its own ornament. It only counts on a game that also pays a Prize Coupon, and you get five of those a day, so play the tents you\u2019re missing first.', TENTS, 'item spawn', (x) => '+' + x[1] + '% · ' + x[4] + ' at ' + x[2] + ', ' + x[3] + ' · ' + x[5], (x) => 'orn:' + x[0]);
-    if (TENTS.some((x) => !gotOrn(x[0]))) go('Guide me round the ' + TENTS.filter((x) => !gotOrn(x[0])).length + ' I need', 'orn');
+    const a = group('Mini-game tents', 'Each tent gives its own ornament. It\u2019s a random drop, not a sure thing. You get one chance a day per tent, on the win that pays a Prize Coupon, and only five of those a day in total. Play the tents you\u2019re missing first.', TENTS, 'item spawn', (x) => '+' + x[1] + '% · ' + x[4] + ' at ' + x[2] + ', ' + x[3] + ' · ' + (gotOrn(x[0]) || !chance(x[0]) ? x[5] : SPENT[chance(x[0])]), (x) => 'orn:' + x[0]);
+    const open9 = TENTS.filter((x) => !chance(x[0])).length;
+    if (open9) go('Guide me round the ' + open9 + ' I can try today', 'orn');
+    else if (TENTS.some((x) => !gotOrn(x[0]))) ui.olist.append(el('p', 'perk', 'No chances left today. Come back after midnight Torn time.'));
     a();
     const b = group('Ornaments Shop', 'Bought with Christmas Bucks. All five cost 1,000.', SHOP, 'walking speed', (x) => '+' + x[1] + '% speed · ' + x[2] + ' Christmas Bucks', () => 'orn:shop');
     go('Guide me to the shop', 'orn:shop'); b();
@@ -1316,7 +1334,7 @@
       for (const e of [ui.list, ui.gain, ui.sort]) e.hidden = o;
       ui.olist.hidden = !o; ui.tg.setAttribute('aria-pressed', !o); ui.to.setAttribute('aria-pressed', o); ui.gpanel.scrollTop = 0;
     };
-    ui.tg.onclick = () => ui.tab(false); ui.to.onclick = () => ui.tab(true); ui.tab(false);
+    ui.tg.onclick = () => ui.tab(false); ui.to.onclick = () => { ornaments(); ui.tab(true); }; ui.tab(false);
     ui.sort.onclick = () => { saved.shortFirst = !saved.shortFirst; globes(); };
     ui.refresh.onclick = check;
     ui.forget.onclick = () => { key = ''; checkedAt = 0; trouble = ''; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} tell('Key removed.'); globes(); };
@@ -1441,6 +1459,6 @@
   }
 
   /* ---------- start ---------- */
-  const start = () => { build(); tick(); setInterval(tick, 300); if (saved.tour) begin(saved.tour); };
+  const start = () => { build(); tick(); setInterval(tick, 300); setInterval(seeResult, 1000); if (saved.tour) begin(saved.tour); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();
