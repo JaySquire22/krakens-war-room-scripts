@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.8.2
+// @version      2.9.0
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -609,6 +609,7 @@
         + (todo.length ? ' Still to do today: ' + todo.join(', ') + '.' : ' Santa, wheel and present all done today.'), 'good');
     }
     globes();
+    if (saved.haulTab) { ui.gstat.hidden = !!key; haulSync(); } else haulDraw();
   }
   function globes() {
     if (!ui) return;
@@ -729,6 +730,165 @@
     const b = group('Ornaments Shop', 'Bought with Christmas Bucks. All five cost 1,000.', SHOP, 'walking speed', (x) => '+' + x[1] + '% speed · ' + x[2] + ' Christmas Bucks', () => 'orn:shop');
     go('Guide me to the shop', 'orn:shop'); b();
     group('Chests and Santa', 'Random drops, so there\u2019s no route to follow. Visit Santa every day, and open every chest you find. Bronze, silver and gold chests need a matching key; combination chests need a 3-digit code.', DROPS, 'item spawn', (x) => '+' + x[1] + '% item spawn')();
+  }
+
+  /* ---------- haul: everything Christmas Town has given you, at today's prices ---------- */
+  // Read from your own Torn log (category 210, Christmas town), kept on this device and topped up by itself
+  const LOGCAT = 210, HAUL = STORE + 'Haul', LOGS_FROM = 1606780800;   // Torn's Christmas Town logs begin in December 2020
+  const KEYLINK = 'https://www.torn.com/preferences.php#tab=api?step=addNewKey&title=CT%20Finder&user=christmastown,log&torn=items,christmastown&logIds=' + LOGCAT;
+  let haul = { rows: {}, newest: 0, past: false, prices: {}, pricedAt: 0, at: 0 }, haulBusy = false, haulMsg = ['', ''], haulYear = '', haulT = 0;
+  try { const h = JSON.parse(localStorage.getItem(HAUL)); if (h && h.rows) haul = Object.assign(haul, h); } catch (_) {}
+  const haulSave = () => { try { localStorage.setItem(HAUL, JSON.stringify(haul)); } catch (_) {} };
+  const eventYear = (ts) => { const d = new Date(ts * 1000); return d.getUTCFullYear() - (d.getUTCMonth() < 6 ? 1 : 0); };
+  const thisYear = () => eventYear(Date.now() / 1000), yearStart = () => Date.UTC(thisYear(), 11, 1) / 1000;
+  const cash = (n) => (n < 0 ? '-' : '') + '$' + Math.abs(Math.round(n)).toLocaleString('en-GB');
+  const count = (v) => { const m = String(v == null ? '' : v).replace(/,/g, '').match(/\d+(\.\d+)?/); return m ? Number(m[0]) : 0; };
+  function logItems(d) {   // Torn has written these as {id: amount}, as a list, and as one item with a quantity
+    const out = {}, add = (id, n) => { if (/^\d+$/.test(String(id)) && n > 0) out[id] = (out[id] || 0) + n; };
+    const one = (x, q) => (x && typeof x === 'object' ? add(x.id != null ? x.id : x.item_id != null ? x.item_id : x.item, count(x.qty != null ? x.qty : x.quantity != null ? x.quantity : x.amount != null ? x.amount : q || 1)) : add(x, count(q || 1)));
+    if (Array.isArray(d.items)) d.items.forEach((x) => one(x));
+    else if (d.items && typeof d.items === 'object') for (const id in d.items) add(id, d.items[id] && typeof d.items[id] === 'object' ? count(d.items[id].qty || d.items[id].quantity || 1) : count(d.items[id]));
+    if (d.item != null && !Object.keys(out).length) one(d.item, d.quantity);
+    return out;
+  }
+  function logSource(type, d) {
+    if (type === 8930 || type === 8931) return 'Found on the ground';
+    if (type === 8934 || type === 8935) return 'Bought with Christmas Bucks';
+    if (type === 8936) return 'Put in the Pot';
+    if (type === 8946) return 'Coupon exchange';
+    if (d.chest_color) return d.chest_color + ' chests';
+    const m = plain(d.minigame), c = /opened an? (\w+) chest/i.exec(m);
+    if (c) return c[1] + ' chests';
+    if (/santa$/i.test(m)) return 'Santa'; if (/present/i.test(m)) return 'Present Pick';
+    if (/npc/i.test(m)) return 'NPCs'; if (/wheel/i.test(m)) return 'Christmas Wheel'; if (/\bpot$/i.test(m)) return 'The Pot';
+    const g = m.replace(/^(completed|won|played|visited)\s+/i, '');
+    return g ? g[0].toUpperCase() + g.slice(1) : 'Other';
+  }
+  // One log entry -> { s: source, i: items, n: items given away, m: cash, b/B: Bucks in/out, c/C: coupons in/out, k: keys, o: ornaments }
+  function logRow(e) {
+    const info = e.details || {}, type = Number(info.id != null ? info.id : e.log), d = Object.assign({}, e.params, e.data);
+    const r = { t: Number(e.timestamp) || 0, y: type, s: logSource(type, d) }, items = logItems(d), any = Object.keys(items).length;
+    if (any) r[type === 8936 ? 'n' : 'i'] = items;
+    if (type !== 8936 && count(d.money)) r.m = count(d.money);
+    if (count(d.bucks)) r[type === 8934 || type === 8935 ? 'B' : 'b'] = count(d.bucks);
+    if (type === 8946) r.C = count(d.coupons); else if (type === 8945 || d.coupons != null) r.c = count(d.coupons) || 1;
+    if (type === 8931) r.k = 1;
+    if (d.ornament != null) r.o = 1;
+    if (d.hat != null) r.h = 1;
+    if (Object.keys(r).length === 3) r.q = plain(info.title) || String(type);   // nothing recognised in it
+    return r;
+  }
+  async function tornAsk(path) {
+    const url = 'https://api.torn.com/v2/' + path + (path.includes('?') ? '&' : '?') + 'comment=ct-finder&key=' + encodeURIComponent(key);
+    for (const ask of [() => realFetch.call(PW, url, { credentials: 'omit', cache: 'no-store' }).then((q) => q.json()), () => pdaGet(url), () => gmGet(url)]) {
+      let d = null; try { d = await within(ask(), 15000); } catch (_) {}
+      if (d && typeof d === 'object') { if (d.error) throw Object.assign(new Error(d.error.error), { code: d.error.code }); return d; }
+    }
+    throw new Error('no answer');
+  }
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function readLogs(from, to) {
+    let cursor = '', end = to || 0, read = 0;
+    for (let page = 0; page < 150; page++) {
+      const d = await tornAsk('user/log?cat=' + LOGCAT + '&limit=100&from=' + from + (cursor ? '&nanostamp=' + encodeURIComponent(cursor) : end ? '&to=' + end : '') + '&timestamp=' + Math.floor(Date.now() / 1000));
+      const list = Array.isArray(d.log) ? d.log : Object.entries(d.log || {}).map(([id, v]) => Object.assign({ id }, v));
+      let fresh = 0, low = Infinity;
+      for (const e of list) { const t = Number(e.timestamp); low = Math.min(low, t); if (!haul.rows[e.id]) { fresh++; haul.rows[e.id] = logRow(e); } }
+      read += list.length;
+      if (list.length < 100) return;
+      const next = d._metadata && d._metadata.nanostamp ? String(d._metadata.nanostamp) : '';
+      if (next && next !== cursor) cursor = next;
+      else { cursor = ''; const was = end; end = fresh ? low : low - 1; if (!isFinite(end) || end < from || end === was) return; }
+      haulMsg = ['Reading your Torn log… ' + read.toLocaleString('en-GB') + ' entries so far', '']; haulDraw();
+      await pause(700);   // well inside Torn's 100 calls a minute
+    }
+    throw new Error('there was more in the log than I could read in one go');
+  }
+  async function readPrices() {
+    const ids = new Set(); for (const r of Object.values(haul.rows)) for (const id of Object.keys(Object.assign({}, r.i, r.n))) ids.add(id);
+    const stale = Date.now() - haul.pricedAt > 3 * 36e5, want = [...ids].filter((id) => stale || !haul.prices[id]);
+    for (let k = 0; k < want.length; k += 50) {
+      const d = await tornAsk('torn/' + want.slice(k, k + 50).join(',') + '/items');
+      for (const i of Array.isArray(d.items) ? d.items : []) haul.prices[i.id] = [String(i.name), Number(i.value && i.value.market_price) || 0];
+      if (k + 50 < want.length) await pause(700);
+    }
+    if (stale) haul.pricedAt = Date.now();
+  }
+  async function haulSync(past) {
+    if (haulBusy || !key) return haulDraw();
+    haulBusy = true; haulMsg = [past ? 'Reading past years from your Torn log…' : 'Reading your Torn log…', '']; haulDraw();
+    const mine = key;
+    try {
+      const began = Math.floor(Date.now() / 1000);
+      if (past) { await readLogs(LOGS_FROM, yearStart() - 1); haul.past = true; }
+      await readLogs(Math.max(yearStart(), haul.newest - 300));
+      if (mine !== key) throw new Error('the key changed');
+      haul.newest = began; haul.at = Date.now(); haulMsg = ['', ''];
+      try { await readPrices(); } catch (e) { haulMsg = ['Got your log, but couldn\u2019t get prices: ' + e.message + '. Press Refresh to try again.', 'bad']; }
+    } catch (e) {
+      haulMsg = e.code === 16 || e.code === 2 ? ['access', 'bad'] : ['Couldn\u2019t finish: ' + e.message + (e.code === 5 ? '. Wait a minute' : '') + '. Press Refresh to carry on.', 'bad'];
+    }
+    haulBusy = false;
+    if (mine === key) haulSave();
+    haulDraw();
+  }
+  function haulForget() { haul = { rows: {}, newest: 0, past: false, prices: {}, pricedAt: 0, at: 0 }; haulMsg = ['', '']; try { localStorage.removeItem(HAUL); } catch (_) {} }
+  function haulSoon() { if (haul.at && key) { clearTimeout(haulT); haulT = setTimeout(() => haulSync(), 40000); } }   // after a pickup, once Torn's log has caught up
+  function haulSum(year) {
+    const s = { items: {}, by: {}, cash: 0, worth: 0, b: 0, B: 0, c: 0, C: 0, k: 0, o: 0, n: 0, noPrice: 0, odd: {} };
+    for (const r of Object.values(haul.rows)) {
+      if (year && eventYear(r.t) !== year) continue;
+      s.n++; let v = r.m || 0; s.cash += v;
+      for (const [set, sign] of [[r.i, 1], [r.n, -1]]) for (const id in set || {}) {
+        const p = haul.prices[id]; s.items[id] = (s.items[id] || 0) + set[id] * sign;
+        if (p && p[1]) { v += p[1] * set[id] * sign; s.worth += p[1] * set[id] * sign; }
+      }
+      for (const k of ['b', 'B', 'c', 'C', 'k', 'o']) s[k] += r[k] || 0;
+      if (r.q) s.odd[r.q] = (s.odd[r.q] || 0) + 1;
+      const g = s.by[r.s] || (s.by[r.s] = { v: 0, n: 0, got: 0 }); g.v += v; for (const id in r.i || {}) g.n += r.i[id];
+    }
+    s.noPrice = Object.keys(s.items).filter((id) => !(haul.prices[id] && haul.prices[id][1])).length;
+    s.total = s.cash + s.worth;
+    return s;
+  }
+  function haulDraw() {
+    if (!ui || !ui.hlist) return;
+    const box = ui.hlist, el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+    const button = (text, fn) => { const b = el('button', 'wide', text); b.type = 'button'; b.disabled = haulBusy; b.onclick = fn; return b; };
+    box.textContent = '';
+    const note = (cls, text) => { const p = el('p', cls, text); box.append(p); return p; };
+    if (haulMsg[0] === 'access' || !key) {
+      note('', key ? 'Your key can\u2019t read your Christmas Town log, so I can\u2019t add up your haul yet. It needs a key with one extra permission.' : 'Add a key and I\u2019ll read your Christmas Town log, then add up everything you\u2019ve found and won.');
+      const a = el('a', 'wide', 'Make the key on Torn'); a.href = KEYLINK; a.target = '_blank'; a.rel = 'noopener'; box.append(a);
+      note('', 'It should show Christmas town as the only log category. That way it can\u2019t read your trades, attacks, messages or anything else in your log. It does everything the old key did too.');
+      if (key) box.append(button('Paste the new key', () => { ui.forget.onclick(); ui.gpanel.scrollTop = 0; ui.keyform.querySelector('input').focus(); }));
+      return;
+    }
+    if (haulMsg[0]) note('gstat ' + haulMsg[1], haulMsg[0]);
+    const all = Object.values(haul.rows);
+    if (!all.length) { if (!haulBusy) { note('', haul.at ? 'Torn\u2019s log has no Christmas Town entries for you this year.' : 'Reads your own Torn log and values everything at today\u2019s market price.'); box.append(button(haul.at ? 'Check again' : 'Add up my haul', () => haulSync())); if (haul.at && !haul.past) box.append(button('Look at past years, back to 2020', () => haulSync(true))); } return; }
+    const years = [...new Set(all.map((r) => eventYear(r.t)).concat(thisYear()))].sort((a, b) => b - a);
+    if (haulYear === '') haulYear = thisYear();
+    const s = haulSum(haulYear);
+    if (years.length > 1) {
+      const pick = el('select'); pick.setAttribute('aria-label', 'Which year');
+      for (const y of years) pick.append(new Option(y === thisYear() ? 'This year (' + y + ')' : String(y), y)); pick.append(new Option('All years', 0));
+      pick.value = String(haulYear); pick.onchange = () => { haulYear = Number(pick.value); haulDraw(); }; box.append(pick);
+    }
+    note('big', cash(s.total)); note('perk', cash(s.worth) + ' in items, ' + cash(s.cash) + ' in cash');
+    note('', 'Items are at today\u2019s Torn market value, before any selling fees.' + (haul.at ? ' Updated ' + new Date(haul.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) + '.' : ''));
+    const row = (name, small, value) => { const r = el('div', 'hrow'), a = el('div'); a.append(el('b', '', name)); if (small) a.append(el('span', '', small)); r.append(a, el('strong', value.startsWith('-') ? 'minus' : '', value)); box.append(r); };
+    box.append(el('h3', '', 'Where it came from'));
+    for (const [n, g] of Object.entries(s.by).sort((a, b) => b[1].v - a[1].v)) if (g.v || g.n) row(n, g.n ? g.n.toLocaleString('en-GB') + ' item' + (g.n === 1 ? '' : 's') : '', cash(g.v));
+    box.append(el('h3', '', 'Not counted in the total'));
+    row('Prize Coupons', s.C ? s.C + ' exchanged' : '', s.c + ' won'); row('Christmas Bucks', s.B ? s.B + ' spent' : '', s.b + ' won');
+    row('Chest keys', '', s.k + ' found'); row('Ornaments and globes', '', String(s.o));
+    box.append(el('h3', '', 'Items'));
+    const price = (id) => (haul.prices[id] ? haul.prices[id][1] : 0);
+    for (const [id, n] of Object.entries(s.items).filter((x) => x[1]).sort((a, b) => b[1] * price(b[0]) - a[1] * price(a[0]))) row((haul.prices[id] ? haul.prices[id][0] : 'Item ' + id), n.toLocaleString('en-GB') + ' × ' + (price(id) ? cash(price(id)) : 'no market price'), price(id) ? cash(n * price(id)) : '—');
+    const odd = Object.entries(s.odd); if (odd.length) note('', 'Entries I couldn\u2019t read: ' + odd.map(([k, n]) => k + ' (' + n + ')').join(', ') + '.');
+    if (!haul.past) box.append(button('Add past years, back to 2020', () => { haulYear = 0; haulSync(true); }));
+    if (bar) bar.haul.textContent = 'My haul · ' + cash(haulSum(thisYear()).total);
   }
 
   function offer() {
@@ -856,6 +1016,7 @@
     netPos = posFrom(md) || posFrom(data) || netPos;
     learn(posFrom(md), md.currentBlocking);
     readLoot(md);
+    if (moved && md.trigger && md.trigger.item) haulSoon();
     if (moved) try { pickup(md); } catch (_) {}
     tick(); badge(); setTimeout(ringDraw, 60);
   }
@@ -1240,6 +1401,7 @@
         <button class="stop" type="button" hidden>Exit walkthrough</button>
         <button class="globes" type="button">Snow globes and API key</button>
         <button class="orn" type="button">Ornaments</button>
+        <button class="haul" type="button">My haul</button>
         <button class="clear" type="button" hidden>Clear the pinned spot</button>
         <button class="pad" type="button" role="switch"><span>Floating d-pad</span><span class="sw"></span></button>
         <button class="ring" type="button" role="switch"><span>Ping gifts, chests and keys</span><span class="sw"></span></button>
@@ -1248,11 +1410,12 @@
         <p class="tip">D-pad: tap an arrow for one step, double-tap to keep walking that way, tap once to stop. Drag the middle to move it. It hides during a walkthrough.</p>
       </div></div>`;
     const q = (s) => r.querySelector(s);
-    bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad'), flash: q('.flash'), ring: q('.ring') };
+    bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad'), flash: q('.flash'), ring: q('.ring'), haul: q('.haul') };
     const act = (sel, fn) => { q(sel).onclick = () => { menu(false); fn(); }; };
     bar.top.onclick = () => menu(bar.list.hidden);
     act('.find', () => toggle(true));
     act('.globes', () => { toggle(true); ui.tab(false); ui.globes.onclick(); });
+    act('.haul', () => { toggle(true); ui.tab('haul'); ui.gpanel.hidden = true; ui.globes.onclick(); });
     act('.orn', () => { toggle(true); ui.tab(true); ui.globes.onclick(); });
     act('.walk', () => { const g = guideFor(liveMap || saved.map); if (g) begin(g.id); });
     act('.stop', leave);
@@ -1351,6 +1514,10 @@
   #kctf .row .name span{display:block;font-size:14px;color:#b3c2cf}
   #kctf .row .name .effort{display:flex;align-items:center;gap:8px;margin-top:3px}
   #kctf .meter{display:inline-flex;gap:3px;flex:none} #kctf .meter i{width:14px;height:9px;border-radius:2px;background:#33475a} #kctf .meter .fill{background:#ff4a52}
+  #kctf .hlist h3{margin:20px 0 4px;font-size:19px} #kctf .hlist .big{font-size:36px;font-weight:700;margin:10px 0 2px;line-height:1.1} #kctf .hlist .perk{color:#8fe0a8;font-weight:700;margin:0 0 4px}
+  #kctf .hlist .wide{display:flex;align-items:center;justify-content:center;width:100%;min-height:46px;margin:10px 0;border:0;border-radius:8px;background:#c4252f;color:#fff;font-size:16px;font-weight:700;text-decoration:none;cursor:pointer} #kctf .hlist .wide:disabled{opacity:.5}
+  #kctf .hlist select{width:100%} #kctf .hrow{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px;padding:6px 0;border-bottom:1px solid #2a3d50}
+  #kctf .hrow b,#kctf .hrow span{display:block} #kctf .hrow span{color:#a9bccb;font-size:14px} #kctf .hrow strong{flex:none;font-variant-numeric:tabular-nums} #kctf .hrow .minus{color:#ff9aa2}
   .kctf-ring{position:absolute;width:0;height:0;pointer-events:none}
   .kctf-ring i{position:absolute;left:-90px;top:-90px;width:180px;height:180px;box-sizing:border-box;border:7px solid var(--c);border-radius:50%;box-shadow:0 0 0 2px #000a,inset 0 0 0 2px #000a,0 0 16px 4px var(--c);opacity:0;animation:kctfping 2.1s linear infinite}
   .kctf-ring i:nth-child(2){animation-delay:.7s} .kctf-ring i:nth-child(3){animation-delay:1.4s}
@@ -1399,12 +1566,12 @@
         <div class="mapbox"><canvas></canvas><div class="zoom">
           <button type="button" data-z="1.6" aria-label="Zoom in">+</button><button type="button" data-z="0.625" aria-label="Zoom out">−</button>
           <button type="button" data-z="fit" aria-label="Show whole map">⤢</button></div>
-          <div class="gpanel" hidden><div class="tabs" role="group" aria-label="What to show"><button class="tg" type="button">Snow globes</button><button class="to" type="button">Ornaments</button></div><p class="gstat" aria-live="polite">Tap a circle to tick off a globe, or add your key to fill these in from Torn.</p>
+          <div class="gpanel" hidden><div class="tabs" role="group" aria-label="What to show"><button class="tg" type="button">Snow globes</button><button class="to" type="button">Ornaments</button><button class="th" type="button">My haul</button></div><p class="gstat" aria-live="polite">Tap a circle to tick off a globe, or add your key to fill these in from Torn.</p>
             <form class="bar keyform"><input type="password" autocomplete="off" placeholder="Torn API key" aria-label="Torn API key"><button type="submit">Check</button></form>
-            <p class="keynote"><a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&amp;title=CT%20Finder&amp;user=christmastown" target="_blank" rel="noopener">Make a key</a>. Minimal access is enough. It is kept only on this device, sent only to Torn, and used only to read your Christmas Town inventory (globes and ornaments) and Torn\u2019s list of globe bonuses.</p>
+            <p class="keynote"><a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&amp;title=CT%20Finder&amp;user=christmastown,log&amp;torn=items,christmastown&amp;logIds=210" target="_blank" rel="noopener">Make a key</a>. It reads your Christmas Town inventory and your Christmas Town log, and nothing else in your log. A Minimal key also works, but not for My haul. Your key is kept only on this device, sent only to Torn, and used only for your globes, ornaments and haul, and for Torn\u2019s bonus list and item prices.</p>
             <div class="bar"><button class="sort" type="button" aria-label="Change the order"></button><button class="refresh" type="button">Refresh</button><button class="forget" type="button">Forget key</button></div>
             <p class="gain"></p>
-            <div class="list"></div><div class="olist" hidden></div></div></div>
+            <div class="list"></div><div class="olist" hidden></div><div class="hlist" hidden></div></div></div>
         <div class="info" aria-live="polite"></div>
         <p class="prize" hidden></p><button class="start" type="button" hidden></button>
         <div class="credit">Map and guides: <a href="https://xmastownatlas.felsync.dev" target="_blank" rel="noopener">Christmas Town Atlas</a> by Felsync [3921027]</div>
@@ -1419,7 +1586,7 @@
     const q = (s) => root.querySelector(s);
     ui = { root, pad: q('.pad'), panel: q('.panel'), form: q('form'), input: q('input'), recent: q('.recent'),
       select: q('select'), me: q('.me'), canvas: q('canvas'), info: q('.info'),
-      start: q('.start'), globes: q('.globes'), gline: q('.gline'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'), sort: q('.sort'), gain: q('.gain'), olist: q('.olist'), tg: q('.tg'), to: q('.to'), prize: q('.prize'),
+      start: q('.start'), globes: q('.globes'), gline: q('.gline'), gpanel: q('.gpanel'), gstat: q('.gstat'), keyform: q('.keyform'), keynote: q('.keynote'), refresh: q('.refresh'), forget: q('.forget'), list: q('.list'), sort: q('.sort'), gain: q('.gain'), olist: q('.olist'), tg: q('.tg'), to: q('.to'), th: q('.th'), hlist: q('.hlist'), prize: q('.prize'),
       hud: q('.hud'), walk: q('.walk'), needle: q('.hud svg path'), move: q('.move'), hint: q('.hint'), step: q('.step'), prev: q('.prev'), done: q('.done'), jump: q('.more select'), thanks: q('.thanks') };
     const flip = () => { ui.hud.classList.toggle('up', !!saved.up); q('.flip').textContent = saved.up ? 'Move to bottom' : 'Move to top'; };
     flip();
@@ -1433,14 +1600,18 @@
     ui.jump.onchange = () => { go(+ui.jump.value); q('.more').hidden = true; };
     ui.start.onclick = () => { const g = guideFor(saved.map); if (!g) return; if (tour && tour.id === g.id) toggle(false); else begin(g.id); };
     ui.globes.onclick = () => { ui.gpanel.hidden = !ui.gpanel.hidden; if (!ui.gpanel.hidden) { globes(); if (key && Date.now() - checkedAt > 60000) check(); } };
-    ui.tab = (o) => {
-      for (const e of [ui.list, ui.gain, ui.sort]) e.hidden = o;
-      ui.olist.hidden = !o; ui.tg.setAttribute('aria-pressed', !o); ui.to.setAttribute('aria-pressed', o); ui.gpanel.scrollTop = 0;
+    ui.tab = (o) => {   // false: globes, true: ornaments, 'haul': haul
+      const h = o === 'haul'; saved.haulTab = h;
+      for (const e of [ui.list, ui.gain, ui.sort]) e.hidden = !!o;
+      ui.gstat.hidden = h && !!key;
+      ui.olist.hidden = o !== true; ui.hlist.hidden = !h; ui.gpanel.scrollTop = 0;
+      ui.tg.setAttribute('aria-pressed', !o); ui.to.setAttribute('aria-pressed', o === true); ui.th.setAttribute('aria-pressed', h);
+      if (h) { haulDraw(); if (haul.at && Date.now() - haul.at > 60000) haulSync(); }
     };
-    ui.tg.onclick = () => ui.tab(false); ui.to.onclick = () => { ornaments(); ui.tab(true); }; ui.tab(false);
+    ui.tg.onclick = () => ui.tab(false); ui.to.onclick = () => { ornaments(); ui.tab(true); }; ui.th.onclick = () => ui.tab('haul'); ui.tab(false);
     ui.sort.onclick = () => { saved.shortFirst = !saved.shortFirst; globes(); };
-    ui.refresh.onclick = check;
-    ui.forget.onclick = () => { key = ''; checkedAt = 0; trouble = ''; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} tell('Key removed.'); globes(); };
+    ui.refresh.onclick = () => { if (saved.haulTab) haulSync(); else check(); };
+    ui.forget.onclick = () => { key = ''; checkedAt = 0; trouble = ''; try { localStorage.removeItem(STORE + 'Key'); } catch (_) {} haulForget(); ui.gstat.hidden = false; tell('Key removed.'); globes(); haulDraw(); };
     const box = q('.keyform input');
     // Takes the key as soon as a whole one is in the box, so nothing depends on hitting the button with the keyboard open
     const take = (pressed) => {
@@ -1562,6 +1733,6 @@
   }
 
   /* ---------- start ---------- */
-  const start = () => { build(); tick(); setInterval(tick, 300); setInterval(seeResult, 1000); if (saved.tour) begin(saved.tour); };
+  const start = () => { build(); tick(); setInterval(tick, 300); setInterval(seeResult, 1000); if (saved.tour) begin(saved.tour); haulDraw(); if (haul.at && Date.now() - haul.at > 6e5) setTimeout(() => haulSync(), 5000); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();
