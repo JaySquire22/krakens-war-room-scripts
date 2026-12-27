@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.8.1
+// @version      2.8.2
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -783,13 +783,19 @@
     if (!at.length) for (const l of loot) at.push([l.x * 30 + 15, -l.y * 30 + 15, l.k]);   // no pictures found: use the positions Torn sent
     const sig = at.join(';');
     if (sig === ringSig) return;
-    ringSig = sig; rings.textContent = '';
-    for (const [x, y, k] of at) {
-      const e = document.createElement('div'); e.className = 'kctf-ring';
-      e.style.cssText = 'left:' + x + 'px;top:' + y + 'px;--c:' + LOOT[k][0]; rings.append(e);
+    ringSig = sig;
+    // Keep the ones already pinging, so they don't start again each time another comes into view
+    const old = new Map([...rings.children].map((e) => [e.dataset.at, e]));
+    for (const a of at) {
+      const id = String(a), [x, y, k] = a;
+      if (old.delete(id)) continue;
+      const e = document.createElement('div'); e.className = 'kctf-ring'; e.dataset.at = id;
+      e.style.cssText = 'left:' + x + 'px;top:' + y + 'px;--c:' + LOOT[k][0];
+      e.append(document.createElement('i'), document.createElement('i'), document.createElement('i')); rings.append(e);
     }
+    for (const e of old.values()) e.remove();
   }
-  function nearest() {
+  function nearLoot() {
     if (!you || !ringsOn()) return null;
     const near = loot.filter((l) => far(you, l) > 0).sort((a, b) => far(you, a) - far(you, b))[0];
     return near && far(you, near) <= 30 ? { text: LOOT[near.k][1] + ': ' + words(you, near), more: loot.filter((l) => far(you, l) > 0).length - 1 } : null;
@@ -1189,7 +1195,7 @@
     const t = saved.target, me = here();
     if (!bar || Date.now() < barNote) return;
     bar.label.style.whiteSpace = '';
-    const w = t && me && way(me, t), g = nearest();
+    const w = t && me && way(me, t), g = nearLoot();
     bar.label.classList.toggle('near', !!g);
     if (g) { bar.label.textContent = '🎁 ' + g.text + (g.more ? ' (+' + g.more + ' more)' : ''); return; }
     bar.label.textContent = tour ? tour.name + (local(tour.id) ? '' : ' · ' + perk(GLOBES[tour.map] || '')) : w ? w.arrow + ' ' + t.x + ', ' + t.y + ' · ' + w.text.replace(' from you', '') : t ? '📍 ' + t.x + ', ' + t.y : 'Christmas Town Finder';
@@ -1236,7 +1242,7 @@
         <button class="orn" type="button">Ornaments</button>
         <button class="clear" type="button" hidden>Clear the pinned spot</button>
         <button class="pad" type="button" role="switch"><span>Floating d-pad</span><span class="sw"></span></button>
-        <button class="ring" type="button" role="switch"><span>Ring gifts, chests and keys</span><span class="sw"></span></button>
+        <button class="ring" type="button" role="switch"><span>Ping gifts, chests and keys</span><span class="sw"></span></button>
         <button class="flash" type="button" role="switch"><span>Show what I find full screen</span><span class="sw"></span></button>
         <button class="home" type="button">Put the d-pad back in its corner</button>
         <p class="tip">D-pad: tap an arrow for one step, double-tap to keep walking that way, tap once to stop. Drag the middle to move it. It hides during a walkthrough.</p>
@@ -1345,8 +1351,11 @@
   #kctf .row .name span{display:block;font-size:14px;color:#b3c2cf}
   #kctf .row .name .effort{display:flex;align-items:center;gap:8px;margin-top:3px}
   #kctf .meter{display:inline-flex;gap:3px;flex:none} #kctf .meter i{width:14px;height:9px;border-radius:2px;background:#33475a} #kctf .meter .fill{background:#ff4a52}
-  .kctf-ring{position:absolute;width:54px;height:54px;margin:-27px 0 0 -27px;box-sizing:border-box;border:5px solid var(--c);border-radius:50%;pointer-events:none;box-shadow:0 0 0 2px #000,inset 0 0 0 2px #000,0 0 18px 6px var(--c);animation:kctfring 1s ease-in-out infinite}
-  @keyframes kctfring{50%{transform:scale(1.35)}} @media (prefers-reduced-motion:reduce){.kctf-ring{animation:none}}
+  .kctf-ring{position:absolute;width:0;height:0;pointer-events:none}
+  .kctf-ring i{position:absolute;left:-90px;top:-90px;width:180px;height:180px;box-sizing:border-box;border:7px solid var(--c);border-radius:50%;box-shadow:0 0 0 2px #000a,inset 0 0 0 2px #000a,0 0 16px 4px var(--c);opacity:0;animation:kctfping 2.1s linear infinite}
+  .kctf-ring i:nth-child(2){animation-delay:.7s} .kctf-ring i:nth-child(3){animation-delay:1.4s}
+  @keyframes kctfping{0%{transform:scale(.15);opacity:1} 60%{opacity:.75} 100%{transform:scale(1);opacity:0}}
+  @media (prefers-reduced-motion:reduce){.kctf-ring i{animation:none} .kctf-ring i:first-child{opacity:1;transform:scale(.35)}}
   #kctf .tabs{display:flex;gap:6px;margin:0 0 10px} #kctf .tabs button{flex:1;height:44px;border:1px solid #4b6076;border-radius:8px;background:none;color:#dbe6ef;font-size:16px;font-weight:700;cursor:pointer} #kctf .tabs [aria-pressed=true]{background:#c4252f;border-color:#c4252f;color:#fff}
   #kctf .olist h3{margin:18px 0 2px;font-size:19px} #kctf .olist .perk{color:#8fe0a8;font-weight:700;margin:0 0 4px}
   #kctf .olist .wide{width:100%;min-height:46px;margin:2px 0 8px;border:0;border-radius:8px;background:#c4252f;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
