@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.11.1
+// @version      2.11.2
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -48,7 +48,7 @@
   const save = () => { try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch (_) {} };
 
   /* ---------- state ---------- */
-  const VERSION = '2.11.1';
+  const VERSION = '2.11.2';
   let you = null, netPos = null, liveMap = null;
   let maps = [], map = null, loadToken = 0;
   let open = false, ui = null;
@@ -1121,6 +1121,23 @@
       return p;
     };
   }
+  // While our screen is open it keeps its own scrolling and keys. Torn walks on the arrow keys, and other scripts can swallow the wheel
+  const listOpen = () => open && ui && !ui.gpanel.hidden;
+  PW.addEventListener('wheel', (e) => {
+    if (!listOpen() || e.ctrlKey || !ui.panel.contains(e.target)) return;
+    e.stopImmediatePropagation();
+    if (ui.gpanel.contains(e.target) && !e.defaultPrevented) return;   // the browser scrolls it as usual
+    e.preventDefault(); ui.gpanel.scrollTop += e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? ui.gpanel.clientHeight : 1);
+  }, { capture: true, passive: false });
+  PW.addEventListener('keydown', (e) => {
+    if (!listOpen() || e.ctrlKey || e.altKey || e.metaKey) return;
+    const t = e.target, typing = t && t.closest && t.closest('input, textarea, select, [contenteditable=""], [contenteditable=true]');
+    if (typing) return;
+    const p = ui.gpanel, page = p.clientHeight * 0.9, by = { ArrowDown: 60, ArrowUp: -60, PageDown: page, PageUp: -page, Home: -1e6, End: 1e6 }[e.key];
+    const side = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+    if (by === undefined && !side) return;
+    e.stopImmediatePropagation(); e.preventDefault(); if (by) p.scrollTop += by;
+  }, true);
   let posEl = null, scanned = 0;
   function domPos() {
     const root = document.querySelector('#christmastownroot') || document.body;
@@ -1607,7 +1624,8 @@
   #kctf .zoom button{width:46px;height:46px;border:1px solid #fff;border-radius:8px;background:rgba(15,24,34,.88);color:#fff;font-size:22px;line-height:1;padding:0;cursor:pointer}
   #kctf [hidden]{display:none!important}
   #kctf .start{margin:0 12px 8px;height:46px;border:0;border-radius:8px;background:#c4252f;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
-  #kctf .gpanel{position:absolute;inset:0;z-index:2;overflow-y:auto;background:#0f1822;padding:10px 12px 20px;font-size:15px;line-height:1.4}
+  #kctf .gpanel{position:absolute;inset:0;z-index:2;overflow-y:scroll!important;overscroll-behavior:contain;scrollbar-width:auto!important;scrollbar-color:#9fb6c8 #22333f!important;background:#0f1822;padding:10px max(12px,calc((100% - 900px)/2)) 20px;font-size:15px;line-height:1.4}
+  #kctf .panel>:has(>.gpanel:not([hidden]))~*{display:none}
   #kctf .gpanel .gstat{border:1px solid #4b6076;border-radius:8px;padding:10px 12px;margin:0 0 10px;background:#1c2a38}
   #kctf .gpanel .gstat.good{border-color:#4fc07a;background:#14301f} #kctf .gpanel .gstat.bad{border-color:#e05a62;background:#3a1518}
   #kctf .gpanel p{margin:0 0 8px} #kctf .gpanel a{color:#8fc7ff} #kctf .gpanel .bar{padding:0 0 8px}
