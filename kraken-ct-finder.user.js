@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.11.0
+// @version      2.11.1
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -48,6 +48,7 @@
   const save = () => { try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch (_) {} };
 
   /* ---------- state ---------- */
+  const VERSION = '2.11.1';
   let you = null, netPos = null, liveMap = null;
   let maps = [], map = null, loadToken = 0;
   let open = false, ui = null;
@@ -669,7 +670,7 @@
   const chance = (n) => (gotOrn(n) ? 'got' : spent().won.includes(n) ? 'used' : spent().n >= 5 ? 'capped' : '');
   const SPENT = { got: '\u2713 You have this ornament.', used: 'Today\u2019s chance is used. Come back after midnight Torn time.', capped: 'All 5 of today\u2019s chances are used. Come back after midnight Torn time.' };
   function seeResult() {   // reads "1 / 5 received today" off the result screen you're looking at
-    if (!you || liveMap !== MAIN_MAP) return;
+    if (!you || (liveMap && liveMap !== MAIN_MAP)) return;
     const t = TENTS.find((x) => far(you, { x: x[2], y: x[3] }) === 0), root = t && document.querySelector('#christmastownroot');
     const text = root ? root.textContent : '', m = /congratulations/i.test(text) && text.match(/(\d)\s*\/\s*5\s*received today/i);
     if (!m) return;
@@ -1034,7 +1035,9 @@
   const mazeOn = () => saved.maze !== false;
   function mazeDraw() {
     const world = document.querySelector('#world .objects-layer, .objects-layer');
-    const here = mazeOn() && world && you && liveMap === MAIN_MAP && you.x >= 325 && you.x <= 465 && you.y >= 320 && you.y <= 470;
+    const inside = mazeOn() && world && you && you.x >= 325 && you.x <= 465 && you.y >= 320 && you.y <= 470;
+    // Torn often doesn't say which map this is (when the script starts late, or after a teleport), so its carpets count too
+    const here = inside && (liveMap === MAIN_MAP || !liveMap || !!document.querySelector('#christmastownroot [src*="Indoor%20Carpets"], #christmastownroot [src*="Indoor Carpets"], #christmastownroot [style*="Indoor%20Carpets"], #christmastownroot [style*="Indoor Carpets"]'));
     if (!here) { if (maze) maze.style.display = 'none'; return; }
     if (!maze) {
       const NS = 'http://www.w3.org/2000/svg'; maze = document.createElementNS(NS, 'svg'); maze.setAttribute('class', 'kctf-maze'); maze.setAttribute('width', 1); maze.setAttribute('height', 1);
@@ -1111,7 +1114,7 @@
       const p = realFetch.apply(this, args);
       try {
         const url = String((args[0] && args[0].url) || args[0] || '');
-        if (/christmas_town\.php\?q=(move|initMap)/.test(url)) {
+        if (/christmas_town\.php\?q=(move|initMap|teleport)/.test(url)) {
           p.then((r) => r.clone().json()).then((d) => onGameData(d, url.includes('q=move'))).catch(() => {});
         }
       } catch (_) {}
@@ -1494,9 +1497,10 @@
         <button class="flash" type="button" role="switch"><span>Show what I find full screen</span><span class="sw"></span></button>
         <button class="home" type="button">Put the d-pad back in its corner</button>
         <p class="tip">D-pad: tap an arrow for one step, double-tap to keep walking that way, tap once to stop. Drag the middle to move it. It hides during a walkthrough.</p>
+        <p class="tip ver"></p>
       </div></div>`;
     const q = (s) => r.querySelector(s);
-    bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad'), flash: q('.flash'), ring: q('.ring'), maze: q('.maze'), haul: q('.haul') };
+    bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad'), flash: q('.flash'), ring: q('.ring'), maze: q('.maze'), ver: q('.ver'), haul: q('.haul') };
     const act = (sel, fn) => { q(sel).onclick = () => { menu(false); fn(); }; };
     bar.top.onclick = () => menu(bar.list.hidden);
     for (const ev of ['touchstart', 'touchmove', 'wheel']) bar.list.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });   // so Torn's map doesn't take the swipe
@@ -1532,6 +1536,7 @@
     const g = guideFor(liveMap || saved.map || MAIN_MAP);
     bar.walk.hidden = !g || !!tour; bar.stop.hidden = !tour; bar.clear.hidden = !saved.target;
     if (g) bar.walk.textContent = ((saved.prog || {})[g.id] ? 'Carry on with the ' : 'Start the ') + short(g.title) + ' walkthrough';
+    { const m = maps.find((x) => x.id === liveMap); bar.ver.textContent = 'Version ' + VERSION + ' · ' + (liveMap ? (m ? m.name : 'map ' + liveMap.slice(-6)) : 'map not named by Torn yet') + (you ? ' · ' + you.x + ', ' + you.y : ' · no position yet') + (maze && maze.style.display !== 'none' && maze.isConnected ? ' · maze lines on' : ''); }
     bar.pad.setAttribute('aria-checked', pad()); bar.ring.setAttribute('aria-checked', ringsOn()); bar.maze.setAttribute('aria-checked', mazeOn()); bar.flash.setAttribute('aria-checked', saved.flash !== false);
   }
   // Keeps the bar directly above the map, putting it back if Torn redraws the page
