@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kraken Christmas Town Finder
 // @namespace    kraken.ct.finder
-// @version      2.10.0
+// @version      2.11.0
 // @description  Live snow globe walkthroughs that point the way as you walk, plus a map where you can look up any co-ordinate. Never moves by itself: one press is one tap on Torn's own map.
 // @author       -TheKraken- [3616083]
 // @match        https://www.torn.com/christmas_town.php*
@@ -1026,6 +1026,26 @@
     return near && far(you, near) <= 30 ? { text: LOOT[near.k][1] + ': ' + words(you, near), more: loot.filter((l) => far(you, l) > 0).length - 1 } : null;
   }
 
+  /* ---------- the maze on the main map: every corridor that leads somewhere ---------- */
+  // Worked out from the Atlas's floor squares (31 Dec 2026): dead ends, and loops that only come back to themselves, are left out.
+  // Each entry is a straight run from (330 + a, 325 + b): c squares right, or up when c is negative
+  const MAZE = '54,11,1 65,11,5 63,12,2 55,14,13 59,17,4 68,17,4 57,18,2 72,20,3 57,22,12 72,22,3 48,23,2 52,23,2 57,25,3 72,25,3 50,26,2 54,27,3 59,27,4 75,27,4 47,28,1 79,28,3 44,29,3 69,29,4 49,30,3 66,31,3 75,31,8 42,32,5 51,32,3 57,32,3 38,33,4 60,33,3 66,33,7 49,34,2 47,36,4 60,36,10 75,36,8 38,37,4 70,37,3 42,38,2 46,39,5 60,39,15 48,41,3 38,42,4 64,42,3 70,42,5 36,43,2 44,43,2 71,45,2 89,45,4 40,46,8 96,46,6 36,48,2 71,48,3 80,48,5 93,48,3 100,48,2 99,49,1 85,50,4 92,50,7 38,51,6 72,51,2 91,51,1 46,52,2 94,52,10 48,53,5 42,54,2 80,54,2 38,55,4 98,55,6 51,56,2 72,56,3 79,57,3 91,57,3 102,57,14 8,58,3 46,58,2 54,58,8 116,58,2 39,59,3 51,59,3 75,59,4 98,59,2 42,61,6 51,61,5 59,61,8 71,61,8 105,61,4 98,62,4 42,63,4 57,63,2 73,63,4 109,63,3 64,64,5 71,64,2 98,64,2 18,65,14 48,65,16 73,65,4 91,66,3 105,66,4 11,67,7 29,67,3 42,67,13 67,67,2 71,67,4 94,68,4 118,68,5 11,69,4 22,69,19 44,69,7 76,69,3 84,69,5 91,69,3 105,69,2 22,70,1 55,70,12 13,71,7 29,71,3 35,71,6 47,71,4 76,71,2 89,71,8 100,71,1 22,72,7 32,72,3 101,72,1 11,73,4 37,73,4 44,73,5 64,73,9 78,73,6 102,73,5 17,74,3 22,74,5 29,74,6 54,74,8 84,74,5 92,74,5 11,75,6 35,75,6 47,75,4 18,76,4 51,76,3 60,77,7 11,78,9 49,79,2 53,80,11 35,81,2 55,82,11 47,83,4 53,84,2 57,84,4 37,85,12 62,86,2 35,87,9 47,87,4 57,88,5 47,89,2 64,89,2 35,90,6 51,90,2 40,91,5 53,91,2 57,91,7 45,92,6 40,93,3 55,93,11 59,95,5 55,97,11 55,99,5 62,100,4 55,101,3 70,103,5 81,103,3 55,104,11 73,105,2 64,106,4 70,106,2 75,106,3 81,106,3 88,106,4 58,107,4 78,107,1 84,107,4 70,108,5 60,109,8 75,110,2 81,110,2 88,110,4 64,111,2 70,112,5 83,112,3 88,112,3 93,112,3 68,113,2 77,113,2 79,114,4 90,114,3 96,114,8 24,115,7 72,115,3 62,116,6 70,116,2 75,116,11 88,116,2 93,116,3 31,117,4 72,117,3 84,118,9 31,119,10 45,119,2 33,121,10 64,121,4 92,121,2 84,122,6 94,122,4 43,124,2 47,124,4 53,124,9 66,124,2 90,124,4 37,125,4 33,126,2 51,126,2 58,126,4 39,127,2 66,127,2 62,128,4 31,129,2 35,129,4 37,131,6 38,133,5 38,135,7 11,58,-9 11,69,-4 11,75,-3 13,71,-7 14,67,-2 15,69,-4 15,75,-3 17,71,-4 18,65,-2 18,76,-2 20,71,-7 22,69,-7 23,69,-1 25,69,-5 27,69,-5 29,65,-9 31,115,-2 31,119,-10 32,65,-2 32,69,-5 33,121,-8 35,69,-6 35,81,-9 35,117,-2 35,126,-3 36,43,-5 37,73,-12 37,125,-6 38,33,-4 38,42,-1 38,48,-7 38,69,-4 38,87,-3 38,133,-2 39,55,-4 39,127,-2 40,46,-5 40,90,-3 41,69,-6 41,87,-4 41,119,-2 41,125,-6 42,32,-1 42,37,-1 42,42,-19 42,63,-4 43,91,-2 43,121,-12 44,29,-3 44,38,-5 44,51,-10 44,67,-6 44,85,-2 45,91,-1 45,119,-16 46,39,-4 46,52,-6 46,63,-4 47,28,-8 47,69,-6 47,83,-4 47,89,-3 47,119,-5 48,23,-5 48,41,-5 48,52,-13 49,30,-4 49,73,-2 49,79,-6 49,89,-3 50,23,-3 51,32,-4 51,39,-2 51,56,-5 51,69,-10 51,83,-9 51,124,-2 52,23,-3 52,30,-2 53,53,-3 53,80,-11 53,124,-2 54,6,-5 54,23,-9 54,58,-1 54,74,-2 55,11,-3 55,65,-5 55,82,-2 55,91,-2 55,97,-7 56,58,-3 57,18,-7 57,27,-5 57,63,-2 57,84,-7 58,82,-2 58,101,-6 58,124,-2 59,17,-1 59,27,-5 59,58,-3 59,63,-2 59,93,-2 60,14,-3 60,22,-3 60,32,-1 60,36,-3 60,70,-10 60,88,-3 60,95,-2 60,99,-5 60,107,-2 61,82,-2 62,22,-5 62,58,-3 62,65,-5 62,86,-2 62,100,-7 62,116,-12 63,12,-5 63,27,-6 63,97,-3 64,39,-3 64,61,-4 64,77,-3 64,86,-5 64,93,-2 64,106,-15 65,11,-3 66,31,-5 66,82,-11 66,97,-7 66,111,-5 66,121,-7 67,39,-3 67,61,-3 67,67,-10 68,14,-3 68,106,-15 68,124,-3 69,22,-7 69,31,-2 69,64,-3 70,11,-6 70,36,-1 70,39,-3 70,103,-5 70,112,-4 71,45,-3 71,61,-6 72,17,-3 72,22,-3 72,51,-5 72,106,-2 72,112,-5 73,29,-8 73,42,-3 73,63,-2 73,67,-6 73,103,-2 74,48,-3 75,20,-2 75,25,-2 75,31,-11 75,56,-3 75,65,-2 75,103,-14 76,69,-2 77,63,-2 77,110,-3 78,71,-2 78,106,-1 79,27,-4 79,57,-2 79,61,-8 79,107,-7 80,48,-6 81,103,-7 82,28,-3 82,54,-3 83,31,-5 83,110,-4 84,69,-5 84,103,-4 84,118,-4 85,48,-2 86,112,-4 88,106,-1 88,110,-6 89,45,-5 89,69,-5 90,114,-2 90,122,-2 91,51,-6 91,66,-3 91,112,-2 92,50,-1 92,71,-3 92,106,-4 92,118,-3 93,45,-3 93,112,-2 93,116,-2 94,52,-5 94,66,-5 94,121,-3 96,46,-2 96,112,-4 97,71,-3 98,55,-7 98,64,-4 98,114,-8 99,49,-1 100,48,-1 100,55,-4 100,64,-7 101,71,-1 102,46,-2 102,57,-5 102,72,-1 104,52,-3 105,57,-12 107,69,-4 109,61,-5 112,57,-6 116,57,-1 118,58,-10';
+  let maze = null;
+  const mazeOn = () => saved.maze !== false;
+  function mazeDraw() {
+    const world = document.querySelector('#world .objects-layer, .objects-layer');
+    const here = mazeOn() && world && you && liveMap === MAIN_MAP && you.x >= 325 && you.x <= 465 && you.y >= 320 && you.y <= 470;
+    if (!here) { if (maze) maze.style.display = 'none'; return; }
+    if (!maze) {
+      const NS = 'http://www.w3.org/2000/svg'; maze = document.createElementNS(NS, 'svg'); maze.setAttribute('class', 'kctf-maze'); maze.setAttribute('width', 1); maze.setAttribute('height', 1);
+      maze.style.cssText = 'position:absolute;left:0;top:0;overflow:visible;pointer-events:none;z-index:9996';
+      const d = MAZE.split(' ').map((t) => { const [a, b, c] = t.split(',').map(Number); return 'M' + ((330 + a) * 30 + 15) + ' ' + (15 - (325 + b) * 30) + (c > 0 ? 'h' + c * 30 : 'v' + c * 30); }).join('');
+      for (const [c, w] of [['#06280f', 5], ['#23e05a', 2.5]]) { const p = document.createElementNS(NS, 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'none'); p.setAttribute('stroke', c); p.setAttribute('stroke-width', w); p.setAttribute('stroke-linecap', 'round'); maze.append(p); }
+    }
+    if (maze.parentNode !== world) world.appendChild(maze);
+    maze.style.display = '';
+  }
+
   /* ---------- "You found a ..." ---------- */
   // Fills the screen for one second when you pick something up. It ignores taps, so it can't get in the way of walking
   const plain = (t) => String(t == null ? '' : t).replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'").replace(/\s+/g, ' ').trim();
@@ -1427,7 +1447,7 @@
     bar.label.textContent = tour ? tour.name + (local(tour.id) ? '' : ' · ' + perk(GLOBES[tour.map] || '')) : w ? w.arrow + ' ' + t.x + ', ' + t.y + ' · ' + w.text.replace(' from you', '') : t ? '📍 ' + t.x + ', ' + t.y : 'Christmas Town Finder';
   }
   function tick() {
-    placeBar(); padShow(); ringDraw();
+    placeBar(); padShow(); ringDraw(); mazeDraw();
     const p = domPos() || netPos;
     if (tour) lightUp();
     if (tour && !open && you && (!world || !world.isConnected)) guideDraw();   // Torn redrew its map
@@ -1470,12 +1490,13 @@
         <button class="clear" type="button" hidden>Clear the pinned spot</button>
         <button class="pad" type="button" role="switch"><span>Floating d-pad</span><span class="sw"></span></button>
         <button class="ring" type="button" role="switch"><span>Ping gifts, chests and keys</span><span class="sw"></span></button>
+        <button class="maze" type="button" role="switch"><span>Green lines in the maze</span><span class="sw"></span></button>
         <button class="flash" type="button" role="switch"><span>Show what I find full screen</span><span class="sw"></span></button>
         <button class="home" type="button">Put the d-pad back in its corner</button>
         <p class="tip">D-pad: tap an arrow for one step, double-tap to keep walking that way, tap once to stop. Drag the middle to move it. It hides during a walkthrough.</p>
       </div></div>`;
     const q = (s) => r.querySelector(s);
-    bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad'), flash: q('.flash'), ring: q('.ring'), haul: q('.haul') };
+    bar = { host, top: q('.top'), label: q('.label'), list: q('.list'), walk: q('.walk'), stop: q('.stop'), clear: q('.clear'), pad: q('.pad'), flash: q('.flash'), ring: q('.ring'), maze: q('.maze'), haul: q('.haul') };
     const act = (sel, fn) => { q(sel).onclick = () => { menu(false); fn(); }; };
     bar.top.onclick = () => menu(bar.list.hidden);
     for (const ev of ['touchstart', 'touchmove', 'wheel']) bar.list.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });   // so Torn's map doesn't take the swipe
@@ -1488,6 +1509,7 @@
     act('.clear', () => { saved.target = null; save(); badge(); });
     bar.pad.onclick = () => { saved.pad = !pad(); save(); showMenu(); padShow(); };
     bar.ring.onclick = () => { saved.rings = !ringsOn(); save(); showMenu(); ringDraw(); badge(); };
+    bar.maze.onclick = () => { saved.maze = !mazeOn(); save(); showMenu(); mazeDraw(); };
     bar.flash.onclick = () => { saved.flash = saved.flash === false; save(); showMenu(); };
     act('.home', () => { saved.padAt = null; saved.pad = true; save(); padShow(); });
   }
@@ -1510,7 +1532,7 @@
     const g = guideFor(liveMap || saved.map || MAIN_MAP);
     bar.walk.hidden = !g || !!tour; bar.stop.hidden = !tour; bar.clear.hidden = !saved.target;
     if (g) bar.walk.textContent = ((saved.prog || {})[g.id] ? 'Carry on with the ' : 'Start the ') + short(g.title) + ' walkthrough';
-    bar.pad.setAttribute('aria-checked', pad()); bar.ring.setAttribute('aria-checked', ringsOn()); bar.flash.setAttribute('aria-checked', saved.flash !== false);
+    bar.pad.setAttribute('aria-checked', pad()); bar.ring.setAttribute('aria-checked', ringsOn()); bar.maze.setAttribute('aria-checked', mazeOn()); bar.flash.setAttribute('aria-checked', saved.flash !== false);
   }
   // Keeps the bar directly above the map, putting it back if Torn redraws the page
   function placeBar() {
